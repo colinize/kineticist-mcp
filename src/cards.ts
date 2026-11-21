@@ -38,6 +38,8 @@ export interface GameCard {
   url: string | null;
   image: { url: string; width: number | null; height: number | null } | null;
   manufacturer: string | null;
+  /** The name readers know the manufacturer by ("Stern"), when the API has one. */
+  manufacturer_short: string | null;
   year: number | null;
   display: string | null;
   players: number | null;
@@ -160,6 +162,7 @@ export function buildGameCard(data: Json): GameCard {
     url: str(data.url),
     image: image && str(image.url) ? { url: image.url as string, width: num(image.width), height: num(image.height) } : null,
     manufacturer: str((data.manufacturer as Json | undefined)?.name),
+    manufacturer_short: str((data.manufacturer as Json | undefined)?.short_name),
     year: firstYear,
     display: str(data.display_type),
     players: num(data.player_count),
