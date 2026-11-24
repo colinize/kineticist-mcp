@@ -109,6 +109,9 @@ function creditsOf(list: unknown): { credits: GameCardCredit[]; more: number } {
   const byRole = new Map<string, string[]>();
   const everyone = new Set<string>();
   for (const c of list as Json[]) {
+    // The game card names the game's own team: an edition-only credit (the
+    // artist of a licensed copy, say) stays on the full team card.
+    if (c.edition) continue;
     const role = str(c.role_name);
     const name = str((c.person as Json | undefined)?.name);
     if (!role || !name) continue;
@@ -373,9 +376,12 @@ export function buildTeamCard(credits: Json, game: Json | null): TeamCard | null
   for (const c of rows) {
     const role = str(c.role_name);
     const person = (c.person ?? {}) as Json;
-    const name = str(person.name);
-    if (!role || !name) continue;
-    everyone.add(name);
+    const base = str(person.name);
+    // An edition-only credit reads "Michele Martinelli (15 Pool)", as on the site.
+    const edition = str((c.edition as Json | undefined)?.name);
+    const name = base && edition ? `${base} (${edition})` : base;
+    if (!role || !name || !base) continue;
+    everyone.add(base);
     const people = byRole.get(role) ?? [];
     if (!people.some((p) => p.name === name)) people.push({ name, url: str(person.url) });
     byRole.set(role, people);

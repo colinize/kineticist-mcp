@@ -159,6 +159,36 @@ export function rankByYear<T extends { year?: number | null }>(matches: T[], yea
   return [...matches.filter((g) => g.year === year), ...matches.filter((g) => g.year !== year)];
 }
 
+const normalizeName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * The one game a missed id clearly meant, or null. A guess resolves only when
+ * exactly one search hit has the guessed name ("venom" → Venom), and, when the
+ * guess carried a year, that game is from that year (or has none recorded).
+ * Two games with the name and no year to tell them apart stay a miss, and the
+ * agent gets the closest games to choose from instead.
+ */
+export function pickResolvedGame<T extends { slug: string; name?: string; year?: number | null }>(
+  matches: T[],
+  searchText: string,
+  year: number | null,
+): T | null {
+  const wanted = normalizeName(searchText);
+  const named = matches.filter((g) => typeof g.name === "string" && normalizeName(g.name) === wanted);
+  if (year != null) {
+    const fromYear = named.filter((g) => g.year === year);
+    if (fromYear.length === 1) return fromYear[0];
+    if (fromYear.length > 1) return null;
+    return named.length === 1 && named[0].year == null ? named[0] : null;
+  }
+  return named.length === 1 ? named[0] : null;
+}
+
+/** The line a resolved guess carries, so the agent uses the real slug next time. */
+export function resolvedGameNote(asked: string, slug: string): string {
+  return `No game has the id "${asked}"; this is ${slug}, the only game by that name. Use ${slug} as the id next time.`;
+}
+
 /** One line naming the closest games, for a game-id miss. */
 export function closestGamesText(matches: { slug: string; name?: string; year?: number | null; manufacturer?: string | null }[]): string {
   const list = matches
@@ -394,19 +424,36 @@ export function createKineticistMCPServer(
    * slug, the 404 comes back with the closest games appended, so the agent
    * can retry with a real slug instead of giving up. The API's own message
    * stays first: mcp-analytics recognises a not-found answer by its hint.
+   *
+   * When exactly one game has the guessed name (pickResolvedGame), it reads
+   * that game instead and returns its slug as `resolved`, so the tool can say
+   * which game it answered for. Prod 2026-11-23: a Claude.ai agent asked for
+   * "venom", got "Closest games: venom-2023", and gave up rather than retry.
    */
-  async function readGame<T>(id: string, read: () => Promise<T>): Promise<T> {
+  async function readGame<T>(id: string, read: (id: string) => Promise<T>): Promise<{ value: T; resolved: string | null }> {
     try {
-      return await read();
+      return { value: await read(id), resolved: null };
     } catch (err) {
       if (!(err instanceof NotFoundError)) throw err;
-      const matches = await closestGames(id);
+      const candidates = await gameCandidates(id);
+      const q = slugToSearchText(id);
+      const pick = q ? pickResolvedGame(candidates, q, slugYear(id)) : null;
+      if (pick) {
+        try {
+          return { value: await read(pick.slug), resolved: pick.slug };
+        } catch (retryErr) {
+          // A pick that won't read either falls back to the suggestions below.
+          if (!(retryErr instanceof NotFoundError)) throw retryErr;
+        }
+      }
+      const matches = candidates.slice(0, 3);
       if (matches.length === 0) throw err;
       throw new NotFoundError(`${err.message} ${closestGamesText(matches)}`, err.apiError);
     }
   }
 
-  async function closestGames(id: string) {
+  /** Search hits for a guessed slug, the asked-for year first; [] when the id isn't a guess. */
+  async function gameCandidates(id: string) {
     const q = slugToSearchText(id);
     if (!q) return [];
     let body: { data?: { slug?: unknown; name?: unknown; first_manufacture_year?: unknown; manufacturer?: { name?: unknown } | null }[] };
@@ -425,7 +472,7 @@ export function createKineticistMCPServer(
         year: typeof g.first_manufacture_year === "number" ? g.first_manufacture_year : null,
         manufacturer: typeof g.manufacturer?.name === "string" ? g.manufacturer.name : null,
       }));
-    return rankByYear(matches, slugYear(id)).slice(0, 3);
+    return rankByYear(matches, slugYear(id));
   }
 
   async function postAction(body: Record<string, unknown>): Promise<unknown> {
@@ -576,10 +623,12 @@ export function createKineticistMCPServer(
       // The card always shows the lead credits, so fetch them when it's on;
       // the written answer carries them only when they were asked for.
       const include = args.include_credits || cards ? "?include=credits" : "";
-      const raw = await readGame(args.id, () => api(`/api/v1/games/${encodeURIComponent(args.id)}${include}`));
+      const { value: raw, resolved } = await readGame(args.id, (id) => api(`/api/v1/games/${encodeURIComponent(id)}${include}`));
       const data = (await shapeGameAnswer(raw)) as {
         data?: Record<string, unknown>;
+        note?: string;
       } | null;
+      if (resolved && data) data.note = resolvedGameNote(args.id, resolved);
       if (!args.include_credits && data?.data && "credits" in data.data) {
         const { credits: _credits, ...rest } = data.data;
         return gameResult({ ...data, data: rest }, data);
@@ -615,16 +664,19 @@ export function createKineticistMCPServer(
   // --- get_game_credits ---
   tool(
     "get_game_credits",
-    "Who designed a pinball machine: \"who designed Medieval Madness?\", \"who designed Attack from Mars?\", \"who did the art for Twilight Zone?\". Returns the full credited team, not just the lead designer. The design team for a pinball game — designer, artist, programmer, mechanical engineer, sound designer, animator, etc. Each credit includes the person's name and role. Every row carries `role` (slug, e.g. \"design\"), `role_name` (display name, e.g. \"Design\"), and, only where several people share a role on the game, `is_lead: true` on the first chair (no is_lead means no ranking, not \"not the lead\"). Read `role_name` for human display; `role` is the stable slug for filtering. Each person carries `url`, their page on kineticist.com, and `game_url` is the game's page (link them when citing).",
+    "Who designed a pinball machine: \"who designed Medieval Madness?\", \"who designed Attack from Mars?\", \"who did the art for Twilight Zone?\". Returns the full credited team, not just the lead designer. The design team for a pinball game — designer, artist, programmer, mechanical engineer, sound designer, animator, etc. Each credit includes the person's name and role. Every row carries `role` (slug, e.g. \"design\"), `role_name` (display name, e.g. \"Design\"), and, only where several people share a role on the game, `is_lead: true` on the first chair (no is_lead means no ranking, not \"not the lead\"). Read `role_name` for human display; `role` is the stable slug for filtering. A row with an `edition` (name, slug) credits that person for that edition of the game only, such as the artist of a licensed foreign copy; rows without one cover the whole game. Each person carries `url`, their page on kineticist.com, and `game_url` is the game's page (link them when citing).",
     {
       id: z.string().describe("Game slug or ID"),
     },
     async (args) => {
-      const data = (await readGame(args.id, () => api(`/api/v1/games/${encodeURIComponent(args.id)}/credits`))) as {
+      const { value, resolved } = await readGame(args.id, (id) => api(`/api/v1/games/${encodeURIComponent(id)}/credits`));
+      const data = value as {
         data?: { person?: { slug?: string } }[];
         links?: { game?: string };
         game_url?: string;
+        note?: string;
       };
+      if (resolved) data.note = resolvedGameNote(args.id, resolved);
       for (const c of Array.isArray(data.data) ? data.data : []) {
         if (c.person?.slug) Object.assign(c.person, { url: personPageUrl(c.person.slug) });
       }
@@ -653,13 +705,21 @@ export function createKineticistMCPServer(
     },
     async (args) => {
       const qs = `limit=100${args.machine ? `&machine=${encodeURIComponent(args.machine)}` : ""}`;
-      const slug = encodeURIComponent(args.id);
+      let slug = encodeURIComponent(args.id);
+      let gameId = args.id;
+      let resolvedNote: string | null = null;
       let body: {
         data?: GameFileItem[];
         pagination?: { total?: number; has_more?: boolean };
       };
       try {
-        body = (await readGame(args.id, () => api(`/api/v1/games/${slug}/files?${qs}`))) as typeof body;
+        const read = await readGame(args.id, (id) => api(`/api/v1/games/${encodeURIComponent(id)}/files?${qs}`));
+        body = read.value as typeof body;
+        if (read.resolved) {
+          gameId = read.resolved;
+          slug = encodeURIComponent(read.resolved);
+          resolvedNote = resolvedGameNote(args.id, read.resolved);
+        }
       } catch (err) {
         return {
           isError: true,
@@ -687,13 +747,13 @@ export function createKineticistMCPServer(
           add(`${m.name}${maker} [${m.slug}]`, line);
         }
       }
-      const out: string[] = [];
+      const out: string[] = resolvedNote ? [resolvedNote] : [];
       if (files.length === 0) out.push("No files found.");
       for (const [label, lines] of groups) out.push(`${label}\n${lines.join("\n")}`);
       if (body.pagination?.has_more) {
         out.push(`Showing ${files.length} of ${body.pagination.total ?? "more"} files.`);
       }
-      out.push(filesDownloadNote(looksLikeSlug(args.id) ? args.id : null));
+      out.push(filesDownloadNote(looksLikeSlug(gameId) ? gameId : null));
       // Keyed callers (stdio bin, API-key connectors) can still fetch a
       // signed URL themselves; an anonymous caller has no key to do it with.
       if (apiKey) {
