@@ -491,7 +491,7 @@ export function createKineticistMCPServer(
     {
       name: "kineticist",
       title: "Kineticist",
-      version: "1.5.1",
+      version: "1.6.0",
       description: "Pinball machines, places to play, designers, news and the Hype Index from Kineticist.",
       websiteUrl: SITE_URL,
     },
