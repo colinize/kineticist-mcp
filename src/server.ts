@@ -1,4 +1,4 @@
-import { McpServer, type ToolAnnotations, type ToolCallback } from "@modelcontextprotocol/server";
+import { McpServer, type ToolCallback } from "@modelcontextprotocol/server";
 import { z, type ZodRawShape } from "zod";
 
 import {
@@ -15,6 +15,10 @@ import {
   buildVenueCard,
   withoutImages,
 } from "./cards.js";
+import { READ, WRITE, type MemberToolContext, type ToolMeta } from "./member-tools/context.js";
+import { LIBRARY_TOOL_META, registerLibraryTools } from "./member-tools/library.js";
+import { LIST_TOOL_META, registerListTools } from "./member-tools/lists.js";
+import { SOCIAL_TOOL_META, registerSocialTools } from "./member-tools/social.js";
 
 export interface CreateMCPServerOptions {
   /**
@@ -52,6 +56,15 @@ export interface CreateMCPServerOptions {
    * route reports it to Sentry. Without it the mismatch is only logged.
    */
   onOutputMismatch?: (tool: string, issues: string) => void;
+  /**
+   * Member sign-in (the HTTP route sets it while sign-in is on). Every tool
+   * then declares `securitySchemes` in its _meta: lookups work signed out,
+   * account tools need OAuth. A signed-out caller (apiKey null) also sees the
+   * account tools; calling one answers with an error carrying
+   * `_meta["mcp/www_authenticate"]` = `challenge`, which starts sign-in in
+   * clients that read it. Omitted, nothing changes.
+   */
+  signIn?: { challenge: string };
 }
 
 export interface BestGameImage {
@@ -326,20 +339,6 @@ export const PROMPTS: {
   },
 ];
 
-type ToolMeta = { title: string } & Omit<ToolAnnotations, "title">;
-
-const READ: Omit<ToolAnnotations, "title"> = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-};
-const WRITE: Omit<ToolAnnotations, "title"> = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: false,
-};
 
 /**
  * Display title + MCP tool annotations for every tool. Clients use these to
@@ -371,7 +370,15 @@ export const TOOL_META: Record<string, ToolMeta> = {
   kineticist_submit_review: { title: "Save your review", ...WRITE, idempotentHint: true },
   kineticist_delete_review: { title: "Delete your review", ...WRITE, destructiveHint: true, idempotentHint: true },
   kineticist_get_my_state: { title: "Get your status for a game", ...READ },
+  ...LIBRARY_TOOL_META,
+  ...LIST_TOOL_META,
+  ...SOCIAL_TOOL_META,
 };
+
+/** Tools that act on the signed-in account: every tool outside the anonymous set. */
+export const ACCOUNT_TOOL_NAMES: readonly string[] = Object.keys(TOOL_META).filter(
+  (name) => !(ANONYMOUS_TOOL_NAMES as readonly string[]).includes(name),
+);
 
 type Json = Record<string, unknown>;
 
@@ -485,6 +492,18 @@ export function serverInstructions(keyed: boolean): string {
   return lines.join("\n\n");
 }
 
+/**
+ * What a signed-out account tool answers. Apps that can't sign in (R11) get
+ * the free account and the API key as the way in. Exported so the 401 body
+ * says the same.
+ */
+export const SIGN_IN_NEEDED =
+  `Sign in to Kineticist to use this. Your app will ask you to connect your Kineticist account. If it can't, make a free account at ${SITE_URL}/signup and add an API key from ${SITE_URL}/settings?tab=developer.`;
+
+/** The write note while member sign-in is on: the caller may be a signed-in member or a key owner. */
+const NOTE_WRITE_MEMBER =
+  "Acts on the caller's own Kineticist account (the signed-in member, or the API key owner). Agents that make many calls per task use up a free account's daily allowance quickly.";
+
 const NOTE_WRITE_TIER ="Acts on the API key owner's own library. Available on every tier, but agents that make many calls per task burn through a free-tier daily quota quickly. Email colin@kineticist.com for a higher ceiling.";
 
 /**
@@ -498,7 +517,10 @@ const NOTE_WRITE_TIER ="Acts on the API key owner's own library. Available on ev
 export function createKineticistMCPServer(
   options: CreateMCPServerOptions,
 ): McpServer {
-  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch } = options;
+  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch, signIn } = options;
+  const anonymous = new Set<string>(ANONYMOUS_TOOL_NAMES);
+  // Sign-in off keeps today's wording exactly (KTD11).
+  const writeNote = signIn ? NOTE_WRITE_MEMBER : NOTE_WRITE_TIER;
 
   /**
    * Shape a game resource ({ id: "gm_…", data }) for an assistant: page links,
@@ -628,6 +650,21 @@ export function createKineticistMCPServer(
     const meta = TOOL_META[name];
     if (!meta) throw new Error(`No TOOL_META entry for MCP tool "${name}"`);
     const { title, ...hints } = meta;
+    const isAccountTool = !anonymous.has(name);
+    if (signIn) {
+      _meta = {
+        ..._meta,
+        securitySchemes: isAccountTool ? [{ type: "oauth2" }] : [{ type: "noauth" }, { type: "oauth2" }],
+      };
+    }
+    if (signIn && isAccountTool && apiKey === null) {
+      const challenge = signIn.challenge;
+      cb = (async () => ({
+        isError: true,
+        content: [{ type: "text" as const, text: SIGN_IN_NEEDED }],
+        _meta: { "mcp/www_authenticate": [challenge] },
+      })) as unknown as ToolCallback<z.ZodObject<Shape>>;
+    }
     // A slug or id that doesn't exist is an ordinary answer, not a failure:
     // hand it back as a tool error so it isn't reported as an exception.
     const handler = (async (args, ctx) => {
@@ -1038,8 +1075,10 @@ export function createKineticistMCPServer(
     cardMeta,
   );
 
-  // Anonymous callers get the catalog reads above and nothing else.
-  if (apiKey === null) return server;
+  // Anonymous callers get the catalog reads above and nothing else, unless
+  // member sign-in is on: then they see the account tools too, which answer
+  // with a sign-in prompt until the member signs in.
+  if (apiKey === null && !signIn) return server;
 
   // -------------------------------------------------------------------------
   // Write tools — act on the API key owner's own library (plays, ownership,
@@ -1050,7 +1089,7 @@ export function createKineticistMCPServer(
   // --- kineticist_log_play ---
   tool(
     "kineticist_log_play",
-    `Log a play of a pinball game for the authenticated user. Use get_game_details first if you only have a slug — this tool needs the id from that response. playedAt must be today or earlier; at most 20 plays per game per day are accepted. Set dateKnown=false when the user has played the game but doesn't remember when or where; the diary will render "at some point". ${NOTE_WRITE_TIER}`,
+    `Log a play of a pinball game for the authenticated user. Use get_game_details first if you only have a slug — this tool needs the id from that response. playedAt must be today or earlier; at most 20 plays per game per day are accepted. Set dateKnown=false when the user has played the game but doesn't remember when or where; the diary will render "at some point". ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       playedAt: z.string().describe("Play date, YYYY-MM-DD. Must be today or earlier. Still required when dateKnown is false — send today's date as a placeholder."),
@@ -1070,7 +1109,7 @@ export function createKineticistMCPServer(
   // --- kineticist_toggle_ownership ---
   tool(
     "kineticist_toggle_ownership",
-    `Mark a game as owned ("own") or no longer owned ("disown") for the authenticated user. The website treats this as toggle-like — calling "own" twice will error on the second call because the first ownership record is still open. ${NOTE_WRITE_TIER}`,
+    `Mark a game as owned ("own") or no longer owned ("disown") for the authenticated user. The website treats this as toggle-like — calling "own" twice will error on the second call because the first ownership record is still open. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       action: z.enum(["own", "disown"]),
@@ -1086,7 +1125,7 @@ export function createKineticistMCPServer(
   // --- kineticist_toggle_want ---
   tool(
     "kineticist_toggle_want",
-    `Toggle the authenticated user's want-to-play or want-to-own flag for a game. Calling twice turns the flag back off. Logging a play or marking the game owned will auto-clear the matching want flag server-side. ${NOTE_WRITE_TIER}`,
+    `Toggle the authenticated user's want-to-play or want-to-own flag for a game. Calling twice turns the flag back off. Logging a play or marking the game owned will auto-clear the matching want flag server-side. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       wantType: z.enum(["play", "own"]).describe("'play' toggles the want-to-play list; 'own' toggles the wishlist"),
@@ -1100,7 +1139,7 @@ export function createKineticistMCPServer(
   // --- kineticist_set_fun_score ---
   tool(
     "kineticist_set_fun_score",
-    `Set the authenticated user's fun score (1-100) for a game. Upserts — calling again overwrites. Also updates the score attached to any existing written review. ${NOTE_WRITE_TIER}`,
+    `Set the authenticated user's fun score (1-100) for a game. Upserts — calling again overwrites. Also updates the score attached to any existing written review. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       score: z.number().int().min(1).max(100),
@@ -1114,7 +1153,7 @@ export function createKineticistMCPServer(
   // --- kineticist_undo_last_play ---
   tool(
     "kineticist_undo_last_play",
-    `Delete the authenticated user's most recent play log for a game. Walks played_at then created_at descending. Errors if there is no play to undo. ${NOTE_WRITE_TIER}`,
+    `Delete the authenticated user's most recent play log for a game. Walks played_at then created_at descending. Errors if there is no play to undo. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
     },
@@ -1127,7 +1166,7 @@ export function createKineticistMCPServer(
   // --- kineticist_toggle_favorite ---
   tool(
     "kineticist_toggle_favorite",
-    `Toggle the authenticated user's favorite/follow. Provide gameId to favorite a game, or promoterId or promoterSlug to follow a creator (the same Following list the /promoters Following tab reads). promoterSlug is the last part of a creator's page url (https://www.kineticist.com/promoters/{slug}). Calling twice removes it. Returns { success, favorited }. ${NOTE_WRITE_TIER}`,
+    `Toggle the authenticated user's favorite/follow. Provide gameId to favorite a game, or promoterId or promoterSlug to follow a creator (the same Following list the /promoters Following tab reads). promoterSlug is the last part of a creator's page url (https://www.kineticist.com/promoters/{slug}). Calling twice removes it. Returns { success, favorited }. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA.optional(),
       promoterId: z
@@ -1167,7 +1206,7 @@ export function createKineticistMCPServer(
   // --- kineticist_delete_fun_score ---
   tool(
     "kineticist_delete_fun_score",
-    `Delete the authenticated user's fun score for a game. Errors if no score exists. The fun score recorded inside a written review is NOT removed by this — call kineticist_delete_review for that. ${NOTE_WRITE_TIER}`,
+    `Delete the authenticated user's fun score for a game. Errors if no score exists. The fun score recorded inside a written review is NOT removed by this — call kineticist_delete_review for that. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
     },
@@ -1180,7 +1219,7 @@ export function createKineticistMCPServer(
   // --- kineticist_update_play_log ---
   tool(
     "kineticist_update_play_log",
-    `Update an existing play log row owned by the authenticated user. Use the play log id from a prior list — these are NOT game ids. playedAt must be today or earlier. Pass any subset of fields to update; omitted fields are left untouched. ${NOTE_WRITE_TIER}`,
+    `Update an existing play log row owned by the authenticated user. Use the play log id from a prior list — these are NOT game ids. playedAt must be today or earlier. Pass any subset of fields to update; omitted fields are left untouched. ${writeNote}`,
     {
       playLogId: z.string().uuid().describe("Play log row UUID to update — not a game id."),
       playedAt: z.string().describe("Play date, YYYY-MM-DD. Must be today or earlier."),
@@ -1200,7 +1239,7 @@ export function createKineticistMCPServer(
   // --- kineticist_delete_play_log ---
   tool(
     "kineticist_delete_play_log",
-    `Delete an existing play log row owned by the authenticated user. Use the play log id from a prior list — these are NOT game ids. Decrements the game's plays_count via the same DB trigger that powers undo_last_play. ${NOTE_WRITE_TIER}`,
+    `Delete an existing play log row owned by the authenticated user. Use the play log id from a prior list — these are NOT game ids. Decrements the game's plays_count via the same DB trigger that powers undo_last_play. ${writeNote}`,
     {
       playLogId: z.string().uuid().describe("Play log row UUID to delete — not a game id."),
     },
@@ -1213,7 +1252,7 @@ export function createKineticistMCPServer(
   // --- kineticist_update_ownership_details ---
   tool(
     "kineticist_update_ownership_details",
-    `Update the rich detail on the authenticated user's most-recent open ownership record for a game (purchase price, source, trade detail, trim, sale price). The user must currently own the game. Pass any subset of fields; omitted fields are left untouched. ${NOTE_WRITE_TIER}`,
+    `Update the rich detail on the authenticated user's most-recent open ownership record for a game (purchase price, source, trade detail, trim, sale price). The user must currently own the game. Pass any subset of fields; omitted fields are left untouched. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       purchasePrice: z.number().min(0).optional().describe("USD."),
@@ -1231,7 +1270,7 @@ export function createKineticistMCPServer(
   // --- kineticist_submit_review ---
   tool(
     "kineticist_submit_review",
-    `Save the authenticated user's review (fun score 1-100 + optional written body) for a game. Upserts on (game, user). The score is the same one kineticist_set_fun_score touches; submitting a review with score keeps both surfaces aligned. ${NOTE_WRITE_TIER}`,
+    `Save the authenticated user's review (fun score 1-100 + optional written body) for a game. Upserts on (game, user). The score is the same one kineticist_set_fun_score touches; submitting a review with score keeps both surfaces aligned. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       score: z.number().int().min(1).max(100),
@@ -1246,7 +1285,7 @@ export function createKineticistMCPServer(
   // --- kineticist_delete_review ---
   tool(
     "kineticist_delete_review",
-    `Delete the authenticated user's review for a game. Errors if the user has no review on this game. The fun score recorded via kineticist_set_fun_score is NOT removed by this — call kineticist_delete_fun_score for that. ${NOTE_WRITE_TIER}`,
+    `Delete the authenticated user's review for a game. Errors if the user has no review on this game. The fun score recorded via kineticist_set_fun_score is NOT removed by this — call kineticist_delete_fun_score for that. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
     },
@@ -1269,6 +1308,24 @@ export function createKineticistMCPServer(
       return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
     },
   );
+
+  // --- member tools (U7–U9), one module per area ---
+  // Registered only while member sign-in is on (the hosted route passes
+  // signIn then): with it off, the tool list is exactly what it was (KTD11).
+  if (signIn) {
+    const memberCtx: MemberToolContext = {
+      tool,
+      api,
+      query,
+      stripGamePrefix,
+      gameIdSchema: GAME_ID_SCHEMA,
+      writeNote,
+      NotFoundError,
+    };
+    registerLibraryTools(memberCtx);
+    registerListTools(memberCtx);
+    registerSocialTools(memberCtx);
+  }
 
   return server;
 }
