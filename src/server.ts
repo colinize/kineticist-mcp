@@ -45,6 +45,13 @@ export interface CreateMCPServerOptions {
    * The stdio bin omits it.
    */
   cards?: { html: string; csp?: { resourceDomains?: string[]; connectDomains?: string[] } };
+  /**
+   * Called when a tool's answer doesn't fit its declared output schema (the
+   * API changed shape). The answer still goes out, moved under
+   * `structuredContent.answer` so the SDK's output check passes; the HTTP
+   * route reports it to Sentry. Without it the mismatch is only logged.
+   */
+  onOutputMismatch?: (tool: string, issues: string) => void;
 }
 
 export interface BestGameImage {
@@ -208,6 +215,116 @@ export function filesDownloadNote(slug: string | null): string {
   const note = "Downloading a file needs a free Kineticist account: sign in on the site, then use the game page's Documentation section.";
   return slug ? `${note}\n${gamePageUrl(slug)}#documentation` : `${note} The game page is on www.kineticist.com.`;
 }
+
+/** An answer as a structuredContent object: itself when it is one, else wrapped as `answer`. */
+function fieldsOf(answer: unknown): Record<string, unknown> {
+  return answer && typeof answer === "object" && !Array.isArray(answer) ? (answer as Record<string, unknown>) : { answer };
+}
+
+// --- Output schemas ---
+// Declared for the four tools that carry most traffic, so clients and models
+// know the answer's fields up front. The SDK rejects a successful call whose
+// structuredContent doesn't match, so these name only fields the answer
+// always has the type of, every field is optional and nullable, and every
+// object is loose (more fields than listed are fine). They describe; they
+// never constrain what the API may add.
+const str = z.string().nullish();
+const num = z.number().nullish();
+const loose = z.looseObject;
+
+const GAME_ROW = loose({
+  slug: str,
+  name: str,
+  url: str.describe("The game's page on kineticist.com"),
+  first_manufacture_year: num,
+  newest_edition_year: num,
+  in_production: z.boolean().nullish(),
+  average_fun_score: num.describe("Community fun score, 0-100"),
+  editions_count: num,
+  manufacturer: loose({ name: str, slug: str }).nullish(),
+});
+
+export const OUTPUT_SCHEMAS = {
+  search_pinball_games: loose({
+    data: z.array(GAME_ROW).nullish(),
+    pagination: loose({ total: num, has_more: z.boolean().nullish() }).nullish(),
+    matched_by: str,
+    note: str,
+    suggestions: z.array(loose({ slug: str, name: str })).nullish(),
+  }),
+  get_game_details: loose({
+    data: loose({
+      slug: str,
+      name: str,
+      url: str,
+      in_production: z.boolean().nullish(),
+      manufacturer: loose({ name: str, slug: str }).nullish(),
+      editions: z.array(loose({ name: str, slug: str, msrp: z.union([z.string(), z.number()]).nullish() })).nullish(),
+    }).nullish(),
+    note: str,
+  }),
+  get_game_credits: loose({
+    data: z
+      .array(loose({ role: str, role_name: str, is_lead: z.boolean().nullish(), person: loose({ name: str, slug: str, url: str }).nullish(), edition: loose({ name: str, slug: str }).nullish() }))
+      .nullish(),
+    game_url: str,
+    note: str,
+  }),
+  where_to_play: loose({
+    searched: str,
+    venues: z
+      .array(loose({ name: str, slug: str, url: str, city: str, state: str, distance_miles: num, machines_count: num, kinds: z.array(z.string()).nullish() }))
+      .nullish(),
+    game: loose({ name: str, slug: str, year: num, manufacturer: str }).nullish(),
+    other_matches: z.array(loose({ name: str, slug: str, year: num })).nullish(),
+    note: str,
+    error: str,
+  }),
+} as const;
+
+// List results (2026-07-28 `ttlMs`/`cacheScope`). The tool list changes only
+// on deploy, and differs between keyed and keyless callers, so clients may
+// keep it an hour but shared caches may not.
+export const CACHE_HINTS = {
+  "tools/list": { ttlMs: 60 * 60 * 1000, cacheScope: "private" },
+  "prompts/list": { ttlMs: 60 * 60 * 1000, cacheScope: "private" },
+  "resources/list": { ttlMs: 60 * 60 * 1000, cacheScope: "private" },
+  "resources/read": { ttlMs: 60 * 60 * 1000, cacheScope: "private" },
+  "server/discover": { ttlMs: 60 * 60 * 1000, cacheScope: "private" },
+} as const;
+
+// Prompts: name, menu copy and the message each sends.
+export const PROMPTS: {
+  name: string;
+  title: string;
+  description: string;
+  args?: Record<string, z.ZodString>;
+  message: (args: Record<string, string>) => string;
+}[] = [
+  {
+    name: "plan_pinball_trip",
+    title: "Plan a pinball trip",
+    description: "Where to play pinball in a city you're visiting, and what's worth playing there.",
+    args: { place: z.string().min(1).max(80).describe("City or postal code") },
+    message: ({ place }) =>
+      `I'm visiting ${place}. Using Kineticist, find the best pinball locations there: which have the most machines, and which games are worth seeking out. Link each location's Kineticist page.`,
+  },
+  {
+    name: "compare_editions",
+    title: "Compare a game's editions",
+    description: "Pro, Premium and LE side by side: list price, what each adds, and whether it's still made.",
+    args: { game: z.string().min(1).max(80).describe("Game name, like Godzilla") },
+    message: ({ game }) =>
+      `Compare the editions of ${game} using Kineticist: each edition's list price, what it adds over the others, and whether it's still in production. Link the game's Kineticist page.`,
+  },
+  {
+    name: "this_week_in_pinball",
+    title: "This week in pinball",
+    description: "The week's pinball news, new videos and podcasts from creators, and Hype Index moves.",
+    message: () =>
+      "What's new in pinball this week? Use Kineticist's latest news, creator videos and podcasts, and Hype Index moves, and link each story.",
+  },
+];
 
 type ToolMeta = { title: string } & Omit<ToolAnnotations, "title">;
 
@@ -381,7 +498,7 @@ const NOTE_WRITE_TIER ="Acts on the API key owner's own library. Available on ev
 export function createKineticistMCPServer(
   options: CreateMCPServerOptions,
 ): McpServer {
-  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards } = options;
+  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch } = options;
 
   /**
    * Shape a game resource ({ id: "gm_…", data }) for an assistant: page links,
@@ -495,7 +612,7 @@ export function createKineticistMCPServer(
       description: "Pinball machines, places to play, designers, news and the Hype Index from Kineticist.",
       websiteUrl: SITE_URL,
     },
-    { instructions: serverInstructions(apiKey !== null) },
+    { instructions: serverInstructions(apiKey !== null), cacheHints: CACHE_HINTS },
   );
 
   // Every tool goes through here so none ships without a title and
@@ -507,6 +624,7 @@ export function createKineticistMCPServer(
     cb: ToolCallback<z.ZodObject<Shape>>,
     _meta?: Record<string, unknown>,
   ) {
+    const outputSchema = (OUTPUT_SCHEMAS as Record<string, z.ZodType | undefined>)[name];
     const meta = TOOL_META[name];
     if (!meta) throw new Error(`No TOOL_META entry for MCP tool "${name}"`);
     const { title, ...hints } = meta;
@@ -514,7 +632,8 @@ export function createKineticistMCPServer(
     // hand it back as a tool error so it isn't reported as an exception.
     const handler = (async (args, ctx) => {
       try {
-        return await cb(args, ctx);
+        const result = await cb(args, ctx);
+        return outputSchema ? fitOutput(name, outputSchema, result) : result;
       } catch (err) {
         if (err instanceof NotFoundError) {
           return { isError: true, content: [{ type: "text" as const, text: err.message }] };
@@ -524,9 +643,46 @@ export function createKineticistMCPServer(
     }) as ToolCallback<z.ZodObject<Shape>>;
     return server.registerTool(
       name,
-      { title, description, inputSchema: z.object(inputSchema), annotations: { title, ...hints }, ...(_meta ? { _meta } : {}) },
+      {
+        title,
+        description,
+        inputSchema: z.object(inputSchema),
+        ...(outputSchema ? { outputSchema } : {}),
+        annotations: { title, ...hints },
+        ...(_meta ? { _meta } : {}),
+      },
       handler,
     );
+  }
+
+  /**
+   * Keep a schema'd tool answering when the API's answer no longer fits the
+   * schema: the SDK would otherwise turn the whole call into an error. The
+   * answer moves under `answer` (a field no schema names, so it always
+   * passes) and the mismatch is reported, never swallowed.
+   */
+  function fitOutput<R>(tool: string, schema: z.ZodType, result: R): R {
+    const r = result as { isError?: boolean; structuredContent?: unknown; content?: { type: string; text?: string }[] };
+    if (!r || r.isError) return result;
+    const parsed = r.structuredContent === undefined ? null : schema.safeParse(r.structuredContent);
+    if (parsed?.success) return result;
+    const issues = parsed ? parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ") : "no structuredContent";
+    if (onOutputMismatch) onOutputMismatch(tool, issues);
+    else console.warn(`[kineticist-mcp] ${tool} answer doesn't fit its output schema: ${issues}`);
+    const answer = r.structuredContent ?? r.content?.find((c) => c.type === "text")?.text ?? null;
+    return { ...r, structuredContent: { answer } } as R;
+  }
+
+  // --- prompts ---
+  // Starting points that show up as slash commands in Claude. Each is one
+  // user message that names the Kineticist tools' job; the assistant picks the
+  // tools. Copy reviewed with colin-editor and cw-ai-check (2026-11-26).
+  for (const p of PROMPTS) {
+    const reply = (args: Record<string, string>) => ({
+      messages: [{ role: "user" as const, content: { type: "text" as const, text: p.message(args) } }],
+    });
+    if (p.args) server.registerPrompt(p.name, { title: p.title, description: p.description, argsSchema: z.object(p.args) }, (args) => reply(args));
+    else server.registerPrompt(p.name, { title: p.title, description: p.description }, () => reply({}));
   }
 
   // --- cards (MCP Apps), hosted server only ---
@@ -555,24 +711,27 @@ export function createKineticistMCPServer(
 
   /** structuredContent for a card result: the full answer's fields plus `card` (last, so it can't be shadowed). */
   function cardContent(answer: unknown, card: unknown): Record<string, unknown> {
-    const fields = answer && typeof answer === "object" && !Array.isArray(answer) ? (answer as Record<string, unknown>) : { answer };
-    return { ...fields, card };
+    return { ...fieldsOf(answer), card };
   }
 
-  /** An answer as text, plus a card's data when cards are on and there's one to draw. */
-  function withCard(answer: unknown, card: () => unknown) {
+  /**
+   * An answer as text, plus a card's data when cards are on and there's one to
+   * draw. `structured`: the tool declares an output schema, so the answer goes
+   * in structuredContent even with no card (the SDK fails a call without it).
+   */
+  function withCard(answer: unknown, card: () => unknown, structured = false) {
     const text = { content: [{ type: "text" as const, text: JSON.stringify(answer, null, 2) }] };
-    if (!cards) return text;
-    const data = card();
+    const data = cards ? card() : null;
     // Clients that draw cards (Claude, ChatGPT) show the model only
     // structuredContent, so it carries the whole answer beside the card.
-    return data ? { ...text, structuredContent: cardContent(answer, data) } : text;
+    if (data) return { ...text, structuredContent: cardContent(answer, data) };
+    return structured ? { ...text, structuredContent: fieldsOf(answer) } : text;
   }
 
   /** A game answer as text, plus the game card. */
-  function gameResult(answer: unknown, card: unknown) {
+  function gameResult(answer: unknown, card: unknown, structured = false) {
     const data = (card as { data?: Record<string, unknown> } | null)?.data;
-    return withCard(answer, () => (data ? buildGameCard(data) : null));
+    return withCard(answer, () => (data ? buildGameCard(data) : null), structured);
   }
 
   // --- search_pinball_games ---
@@ -606,7 +765,7 @@ export function createKineticistMCPServer(
         if (g.slug) Object.assign(g, { url: gamePageUrl(g.slug) });
         renameEndYear(g);
       }
-      return withCard(data, () => buildGamesCard(data as Json, args));
+      return withCard(data, () => buildGamesCard(data as Json, args), true);
     },
     cardMeta,
   );
@@ -631,9 +790,9 @@ export function createKineticistMCPServer(
       if (resolved && data) data.note = resolvedGameNote(args.id, resolved);
       if (!args.include_credits && data?.data && "credits" in data.data) {
         const { credits: _credits, ...rest } = data.data;
-        return gameResult({ ...data, data: rest }, data);
+        return gameResult({ ...data, data: rest }, data, true);
       }
-      return gameResult(data, data);
+      return gameResult(data, data, true);
     },
     cardMeta,
   );
@@ -690,7 +849,7 @@ export function createKineticistMCPServer(
         const g = (await api(`/api/v1/games/${encodeURIComponent(gameSlug)}`).catch(() => null)) as { data?: Json } | null;
         game = g?.data ? { ...g.data, url: gamePageUrl(gameSlug) } : null;
       }
-      return withCard(data, () => buildTeamCard(data as Json, game));
+      return withCard(data, () => buildTeamCard(data as Json, game), true);
     },
     cardMeta,
   );
@@ -802,7 +961,7 @@ export function createKineticistMCPServer(
         if (!(err instanceof NotFoundError) || !err.apiError) throw err;
         data = { searched: err.apiError.searched ?? "", venues: [], error: err.apiError.message };
       }
-      return withCard(data, () => buildPlacesCard(data));
+      return withCard(data, () => buildPlacesCard(data), true);
     },
     cardMeta,
   );

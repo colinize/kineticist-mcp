@@ -99,6 +99,16 @@ data belonging to the API key owner.
 | `kineticist_submit_review` | Write or update your review of a game |
 | `kineticist_delete_review` | Delete your review |
 
+## Prompts
+
+Three starting points, shown as slash commands in clients that support MCP prompts:
+
+| Prompt | Argument | What it asks |
+|---|---|---|
+| `plan_pinball_trip` | `place` (city or postal code) | The best pinball locations there and what's worth playing |
+| `compare_editions` | `game` (a game name) | Each edition's list price, what it adds, and whether it's still made |
+| `this_week_in_pinball` | none | The week's news, creator videos and podcasts, and Hype Index moves |
+
 ## Example conversations
 
 Once the server is configured, your agent can answer things like:
