@@ -781,7 +781,7 @@ export function createKineticistMCPServer(
       in_production: z.boolean().optional().describe("Filter to only games currently in production (true) or out of production (false)"),
       year_from: z.number().optional().describe("Minimum manufacture year"),
       year_to: z.number().optional().describe("Maximum manufacture year"),
-      sort: z.string().optional().describe("Sort field. Prefix with - for descending. Options: name, first_manufacture_year, average_fun_score, ratings_count. Missing values sort last; average_fun_score puts games under 5 ratings last."),
+      sort: z.string().optional().describe("Sort field. Prefix with - for descending. Options: name, first_manufacture_year (games from the same year are ordered by their earliest edition date, so -first_manufacture_year puts the newest release first), average_fun_score, ratings_count. Missing values sort last; average_fun_score puts games under 5 ratings last."),
       limit: z.number().optional().describe("Results per page (1-100, default 25)"),
     },
     async (args) => {
