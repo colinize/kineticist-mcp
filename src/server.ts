@@ -65,6 +65,12 @@ export interface CreateMCPServerOptions {
    * clients that read it. Omitted, nothing changes.
    */
   signIn?: { challenge: string };
+  /**
+   * Market data (the HTTP route sets it only for a keyed caller whose account
+   * may read it). Registers `get_market_data`. Omitted, the tool does not
+   * exist: nothing lists it and nothing can call it. The stdio bin omits it.
+   */
+  marketData?: boolean;
 }
 
 export interface BestGameImage {
@@ -234,6 +240,25 @@ function fieldsOf(answer: unknown): Record<string, unknown> {
   return answer && typeof answer === "object" && !Array.isArray(answer) ? (answer as Record<string, unknown>) : { answer };
 }
 
+// --- get_market_data wording ---
+// Says what each number is. Never how it was worked out, never where it came
+// from (CLAUDE.md, "Reader-visible changes").
+export const MARKET_DATA_DESCRIPTION =
+  "How a pinball machine is doing in the market: \"how many people own Godzilla?\", \"what are people asking for JAWS?\", \"which Stern games have the most owners?\". " +
+  "Pass `game` for one game. Leave it out for a list, most owned first; `manufacturer` and `year` narrow it. " +
+  "Each row has `owners` (estimated number of owners), `on_location` (copies on location) and `median_asking_price_usd` (median asking price in US dollars: what sellers ask, not what games sell for). " +
+  "A null number is unknown, not zero. " +
+  "A game can have more than one row when one of its editions is counted on its own; that row carries `edition`. " +
+  "`as_of` is when the numbers were last updated; when `stale` is true they are more than two days old, so say so. " +
+  "Only some games are covered. A game with none comes back with an empty `data` and a `note` saying so. " +
+  "Each row's `game.url` is the game's page on kineticist.com (link it when citing).";
+
+export const MARKET_DATA_NO_DATA = "Kineticist has no market data for this game.";
+
+export function marketDataStaleNote(asOf: string | null): string {
+  return asOf ? `This data was last updated on ${asOf.slice(0, 10)}.` : "Kineticist has no record of when this data was last updated.";
+}
+
 // --- Output schemas ---
 // Declared for the four tools that carry most traffic, so clients and models
 // know the answer's fields up front. The SDK rejects a successful call whose
@@ -292,6 +317,32 @@ export const OUTPUT_SCHEMAS = {
     other_matches: z.array(loose({ name: str, slug: str, year: num })).nullish(),
     note: str,
     error: str,
+  }),
+} as const;
+
+/** Output schemas for OPTIONAL_TOOL_META tools; same rules as OUTPUT_SCHEMAS. */
+export const OPTIONAL_OUTPUT_SCHEMAS = {
+  get_market_data: loose({
+    as_of: str.describe("When the numbers were last updated"),
+    stale: z.boolean().nullish(),
+    count: num,
+    total: num,
+    game: loose({ slug: str, url: str }).nullish(),
+    data: z
+      .array(
+        loose({
+          name: str,
+          year: num,
+          manufacturer: str,
+          game: loose({ slug: str, name: str, url: str }).nullish(),
+          edition: loose({ slug: str, name: str }).nullish(),
+          owners: num.describe("Estimated number of owners"),
+          on_location: num.describe("Copies on location"),
+          median_asking_price_usd: num.describe("Median asking price in US dollars. An asking price, not a sale price"),
+        }),
+      )
+      .nullish(),
+    note: str,
   }),
 } as const;
 
@@ -379,6 +430,15 @@ export const TOOL_META: Record<string, ToolMeta> = {
 export const ACCOUNT_TOOL_NAMES: readonly string[] = Object.keys(TOOL_META).filter(
   (name) => !(ANONYMOUS_TOOL_NAMES as readonly string[]).includes(name),
 );
+
+/**
+ * Tools that exist only when the factory is given their option (today:
+ * `marketData`). Kept out of TOOL_META so the signed-in tool list, and
+ * everything derived from it, is unchanged while they are dark.
+ */
+export const OPTIONAL_TOOL_META: Record<string, ToolMeta> = {
+  get_market_data: { title: "Get market data", ...READ },
+};
 
 type Json = Record<string, unknown>;
 
@@ -517,7 +577,7 @@ const NOTE_WRITE_TIER ="Acts on the API key owner's own library. Available on ev
 export function createKineticistMCPServer(
   options: CreateMCPServerOptions,
 ): McpServer {
-  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch, signIn } = options;
+  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch, signIn, marketData } = options;
   const anonymous = new Set<string>(ANONYMOUS_TOOL_NAMES);
   // Sign-in off keeps today's wording exactly (KTD11).
   const writeNote = signIn ? NOTE_WRITE_MEMBER : NOTE_WRITE_TIER;
@@ -646,8 +706,8 @@ export function createKineticistMCPServer(
     cb: ToolCallback<z.ZodObject<Shape>>,
     _meta?: Record<string, unknown>,
   ) {
-    const outputSchema = (OUTPUT_SCHEMAS as Record<string, z.ZodType | undefined>)[name];
-    const meta = TOOL_META[name];
+    const outputSchema = ({ ...OUTPUT_SCHEMAS, ...OPTIONAL_OUTPUT_SCHEMAS } as Record<string, z.ZodType | undefined>)[name];
+    const meta = TOOL_META[name] ?? OPTIONAL_TOOL_META[name];
     if (!meta) throw new Error(`No TOOL_META entry for MCP tool "${name}"`);
     const { title, ...hints } = meta;
     const isAccountTool = !anonymous.has(name);
@@ -1308,6 +1368,46 @@ export function createKineticistMCPServer(
       return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
     },
   );
+
+  // --- get_market_data ---
+  // Dark: registered only for a keyed caller the HTTP route has cleared.
+  if (marketData && apiKey !== null) {
+    tool(
+      "get_market_data",
+      MARKET_DATA_DESCRIPTION,
+      {
+        game: z.string().optional().describe("Game slug or ID. Leave out to get the list"),
+        manufacturer: z.string().optional().describe("List only: games from this manufacturer, e.g. \"Stern\""),
+        year: z.number().int().optional().describe("List only: games from this release year"),
+        limit: z.number().int().min(1).max(50).optional().describe("List only: how many games to return, 1-50 (default 20)"),
+      },
+      async (args) => {
+        type Body = { as_of?: string | null; stale?: boolean; tracked?: boolean; game?: Json | null; data?: Json[]; pagination?: { total?: number } };
+        let body: Body;
+        let note: string | undefined;
+        if (args.game) {
+          const { value, resolved } = await readGame(args.game, (id) => api(`/api/v1/games/${encodeURIComponent(id)}/market-data`));
+          body = value as Body;
+          if (resolved) note = resolvedGameNote(args.game, resolved);
+          if (body.tracked === false) note = [note, MARKET_DATA_NO_DATA].filter(Boolean).join(" ");
+        } else {
+          body = (await api(`/api/v1/market-data?${query({ manufacturer: args.manufacturer, year: args.year, limit: args.limit ?? 20 })}`)) as Body;
+        }
+        const data = Array.isArray(body.data) ? body.data : [];
+        if (body.stale) note = [note, marketDataStaleNote(body.as_of ?? null)].filter(Boolean).join(" ");
+        const answer: Json = {
+          as_of: body.as_of ?? null,
+          stale: body.stale ?? false,
+          count: data.length,
+          total: body.pagination?.total ?? data.length,
+          ...(body.game ? { game: body.game } : {}),
+          data,
+          ...(note ? { note } : {}),
+        };
+        return { content: [{ type: "text" as const, text: JSON.stringify(answer, null, 2) }], structuredContent: answer };
+      },
+    );
+  }
 
   // --- member tools (U7–U9), one module per area ---
   // Registered only while member sign-in is on (the hosted route passes
