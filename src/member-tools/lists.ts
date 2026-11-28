@@ -110,7 +110,7 @@ export function registerListTools(ctx: MemberToolContext): void {
 
   tool(
     "kineticist_delete_list",
-    `Delete one of the member's lists and everything in it. This can't be undone and the list's page stops existing. The system lists (Want to Play and the others) can't be deleted. Confirm with the member before calling. ${writeNote}`,
+    `Delete one of the member's lists and everything in it. This can't be undone and the list's page stops existing. The system lists (Want to Play and the others) can't be deleted. Confirm with the member before calling. Needs the member signed in to Kineticist from this app; an API key can't delete. ${writeNote}`,
     { listId: LIST_ID },
     async (args) => json(await api(`${base}/${args.listId}`, { method: "DELETE" })),
   );
@@ -128,7 +128,7 @@ export function registerListTools(ctx: MemberToolContext): void {
 
   tool(
     "kineticist_remove_from_list",
-    `Take one item off one of the member's lists. Give itemId (from kineticist_get_my_lists), or give id, the game, location, theme or community item itself. An item that isn't on the list changes nothing and the answer says so. The thing itself isn't deleted from Kineticist. Can't be used on the system lists. ${writeNote}`,
+    `Take one item off one of the member's lists. Give itemId (from kineticist_get_my_lists), or give id, the game, location, theme or community item itself. An item that isn't on the list changes nothing and the answer says so. The thing itself isn't deleted from Kineticist. Can't be used on the system lists. Needs the member signed in to Kineticist from this app; an API key can't delete. ${writeNote}`,
     {
       listId: LIST_ID,
       itemId: z.string().uuid().optional().describe("The list item's id (item_id in the list)."),

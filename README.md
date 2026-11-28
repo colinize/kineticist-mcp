@@ -15,8 +15,15 @@ the hosted server, `https://www.kineticist.com/api/mcp`, to your app. In Claude,
 it's in the connector directory: <https://claude.ai/directory/kineticist>.
 Setup for ChatGPT, Cursor and Codex: <https://www.kineticist.com/mcp>.
 
-This package runs locally and needs a Kineticist API key. It has every tool the
-hosted server has, plus tools that change your own library.
+**Want to log plays, edit your lists or comment from Claude or ChatGPT?** Use
+the same hosted server and sign in with your Kineticist account when your app
+asks. Signed in, it has 50 tools: the 10 lookups, the 13 library tools below,
+and 27 more for your lists, comments, photos, profile settings, membership and
+downloads. Deleting a comment, list, list item or your own photo needs you
+signed in this way, not an API key.
+
+This package runs locally and needs a Kineticist API key instead. It has the
+23 tools listed below.
 
 ## Install
 

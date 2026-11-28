@@ -1089,7 +1089,7 @@ export function createKineticistMCPServer(
   // --- kineticist_log_play ---
   tool(
     "kineticist_log_play",
-    `Log a play of a pinball game for the authenticated user. Use get_game_details first if you only have a slug — this tool needs the id from that response. playedAt must be today or earlier; at most 20 plays per game per day are accepted. Set dateKnown=false when the user has played the game but doesn't remember when or where; the diary will render "at some point". ${writeNote}`,
+    `Log a play of a pinball game for the authenticated user. Use get_game_details first if you only have a slug — this tool needs the id from that response. playedAt must be today or earlier; at most 20 plays per game per day are accepted. Set dateKnown=false when the user has played the game but doesn't remember when or where; the diary will render "at some point". Returns playLogId, which kineticist_update_play_log and kineticist_delete_play_log take to change or remove this play. ${writeNote}`,
     {
       gameId: GAME_ID_SCHEMA,
       playedAt: z.string().describe("Play date, YYYY-MM-DD. Must be today or earlier. Still required when dateKnown is false — send today's date as a placeholder."),
@@ -1219,7 +1219,7 @@ export function createKineticistMCPServer(
   // --- kineticist_update_play_log ---
   tool(
     "kineticist_update_play_log",
-    `Update an existing play log row owned by the authenticated user. Use the play log id from a prior list — these are NOT game ids. playedAt must be today or earlier. Pass any subset of fields to update; omitted fields are left untouched. ${writeNote}`,
+    `Update an existing play log row owned by the authenticated user. Use the playLogId that kineticist_log_play returned, or one from a prior list — these are NOT game ids. playedAt must be today or earlier. Pass any subset of fields to update; omitted fields are left untouched. ${writeNote}`,
     {
       playLogId: z.string().uuid().describe("Play log row UUID to update — not a game id."),
       playedAt: z.string().describe("Play date, YYYY-MM-DD. Must be today or earlier."),

@@ -12,6 +12,7 @@ export const SOCIAL_TOOL_META: Record<string, ToolMeta> = {
   kineticist_edit_comment: { title: "Edit your comment", ...WRITE, idempotentHint: true },
   kineticist_delete_comment: { title: "Delete your comment", ...WRITE, destructiveHint: true, idempotentHint: true },
   kineticist_react_to_comment: { title: "React to a comment", ...WRITE },
+  kineticist_get_page_comments: { title: "Get the comments on a page", ...READ },
   kineticist_report_comment: { title: "Report a comment", ...WRITE },
   kineticist_set_creator_item_like: { title: "Like or unlike a creator episode or video", ...WRITE, idempotentHint: true },
   kineticist_rate_hype_theme: { title: "Rate a Hype Index theme", ...WRITE },
@@ -21,6 +22,7 @@ export const SOCIAL_TOOL_META: Record<string, ToolMeta> = {
   kineticist_get_my_settings: { title: "Get your profile settings", ...READ },
   kineticist_update_profile_settings: { title: "Change your profile settings", ...WRITE, idempotentHint: true },
   kineticist_delete_my_photo: { title: "Delete your photo", ...WRITE, destructiveHint: true, idempotentHint: true },
+  kineticist_get_page_photos: { title: "Get the photos on a page", ...READ },
   kineticist_report_photo: { title: "Report a photo", ...WRITE },
 };
 
@@ -76,7 +78,7 @@ export function registerSocialTools(ctx: MemberToolContext): void {
     "kineticist_edit_comment",
     `Change the text of one of the member's own comments. Only possible for 15 minutes after posting, and not while the comment is under review. Someone else's comment answers not found. ${writeNote}`,
     {
-      commentId: z.string().uuid().describe("The comment's id. The member's own comments and their ids are in kineticist_get_my_library section=comments."),
+      commentId: z.string().uuid().describe("The comment's id, from kineticist_get_page_comments."),
       body: z.string().min(1).max(2000).describe("The new text."),
     },
     async (args) => json(await post("/api/v1/me/comments", { action: "edit", ...args })),
@@ -84,7 +86,7 @@ export function registerSocialTools(ctx: MemberToolContext): void {
 
   tool(
     "kineticist_delete_comment",
-    `Delete one of the member's own comments. The comment disappears from the page; this cannot be undone. Someone else's comment answers not found. ${writeNote}`,
+    `Delete one of the member's own comments. The comment disappears from the page; this cannot be undone. Someone else's comment answers not found. Needs the member signed in to Kineticist from this app; an API key can't delete. ${writeNote}`,
     { commentId: z.string().uuid().describe("The comment's id.") },
     async (args) => json(await post("/api/v1/me/comments", { action: "delete", ...args })),
   );
@@ -93,17 +95,36 @@ export function registerSocialTools(ctx: MemberToolContext): void {
     "kineticist_react_to_comment",
     `React to a comment with an emoji as the member. Calling it again with the same emoji removes the reaction. Returns reacted: true when it was added. ${writeNote}`,
     {
-      commentId: z.string().uuid().describe("The comment's id. The member's own comments and their ids are in kineticist_get_my_library section=comments."),
+      commentId: z.string().uuid().describe("The comment's id, from kineticist_get_page_comments."),
       emoji: z.enum(["👍", "❤️", "😂", "😮", "🔥"]).describe("One of the five reactions."),
     },
     async (args) => json(await post("/api/v1/me/comments", { action: "react", ...args })),
   );
 
   tool(
+    "kineticist_get_page_comments",
+    "Get the comments on a news article (postSlug or postId), a list (listId) or a creator episode or video (promoterItemId), as the page shows them. Give exactly one. Each comment has its id (which the reply, react and report tools take), parent_id for a reply, the author's username and name, the text, when it was posted, and yours: true for the member's own. Newest thread first, each reply after its parent, up to 200. Read-only.",
+    {
+      postSlug: z.string().min(1).max(300).optional().describe("The article's page link (https://www.kineticist.com/news/...) or its slug."),
+      postId: z.string().uuid().optional(),
+      listId: z.string().uuid().optional(),
+      promoterItemId: z.string().uuid().optional().describe("The episode or video id."),
+    },
+    async (args) => {
+      const params = new URLSearchParams();
+      if (args.postSlug) params.set("postSlug", slugFromLinkOrSlug(args.postSlug));
+      if (args.postId) params.set("postId", args.postId);
+      if (args.listId) params.set("listId", args.listId);
+      if (args.promoterItemId) params.set("promoterItemId", args.promoterItemId);
+      return json(await api(`/api/v1/me/comments?${params}`));
+    },
+  );
+
+  tool(
     "kineticist_report_comment",
     `Report a comment to the Kineticist editors as the member. The comment goes into review. A member can report a comment once. ${writeNote}`,
     {
-      commentId: z.string().uuid().describe("The comment's id. The member's own comments and their ids are in kineticist_get_my_library section=comments."),
+      commentId: z.string().uuid().describe("The comment's id, from kineticist_get_page_comments."),
       reason: z.enum(["spam", "harassment", "misinformation", "other"]),
       details: z.string().max(500).optional().describe("Optional detail for the editors."),
     },
@@ -214,9 +235,9 @@ export function registerSocialTools(ctx: MemberToolContext): void {
 
   tool(
     "kineticist_delete_my_photo",
-    `Delete one of the member's own photos from a game page (kind "game") or a location page (kind "location"). The photo comes down and its file is removed; this cannot be undone. Someone else's photo answers not found. ${writeNote}`,
+    `Delete one of the member's own photos from a game page (kind "game") or a location page (kind "location"). The photo comes down and its file is removed; this cannot be undone. Someone else's photo answers not found. Needs the member signed in to Kineticist from this app; an API key can't delete. ${writeNote}`,
     {
-      photoId: z.string().min(1).max(60).describe("The photo's id. The member's own photos, with id and kind, are in kineticist_get_my_library section=photos."),
+      photoId: z.string().min(1).max(60).describe("The photo's id, from kineticist_get_page_photos."),
       kind: z.enum(["game", "location"]).describe("Which kind of page the photo is on."),
     },
     async (args) =>
@@ -226,10 +247,23 @@ export function registerSocialTools(ctx: MemberToolContext): void {
   );
 
   tool(
+    "kineticist_get_page_photos",
+    "Get the photos on a game page (kind \"game\") or a location page (kind \"location\"), as the page shows them. Give the page's link or slug, or its id, as page. Each photo has its id (which kineticist_report_photo takes), the image link, its caption, source (\"member\" for a member's upload, \"catalog\" for one that came with the page), the uploader's username, the edition a game photo shows when known, and yours: true for the member's own. Up to 200. Read-only.",
+    {
+      kind: z.enum(["game", "location"]),
+      page: z.string().min(1).max(300).describe("The page link (https://www.kineticist.com/games/pinball/... or /locations/...), its slug, or its id."),
+    },
+    async (args) => {
+      const params = new URLSearchParams({ kind: args.kind, page: slugFromLinkOrSlug(args.page) });
+      return json(await api(`/api/v1/me/photos?${params}`));
+    },
+  );
+
+  tool(
     "kineticist_report_photo",
     `Report a photo on a game page (kind "game") or a location page (kind "location") to the Kineticist editors. Game photo reasons: wrong_game, inappropriate, copyright, spam, low_quality. Location photo reasons: not_this_location, inappropriate, copyright, spam, low_quality. A member can report a photo once. ${writeNote}`,
     {
-      photoId: z.string().min(1).max(60).describe("The photo's id. The member's own photos, with id and kind, are in kineticist_get_my_library section=photos."),
+      photoId: z.string().min(1).max(60).describe("The photo's id, from kineticist_get_page_photos."),
       kind: z.enum(["game", "location"]),
       reason: z.enum(["wrong_game", "not_this_location", "inappropriate", "copyright", "spam", "low_quality"]),
       details: z.string().max(500).optional(),
