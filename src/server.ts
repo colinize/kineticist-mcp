@@ -468,7 +468,7 @@ export const COMBINED_TITLES_NOTE =
   "This game's name joins several titles built on one playfield and sold under different themes; each title is listed among its editions. Kineticist groups them this way on purpose, so describe them as one design with several themes, not as a mistake.";
 
 export const REMAKE_EDITIONS_NOTE =
-  "Some editions filed on this game belong to its remakes and are listed under each remake's `editions`, not here. This game's in_production and newest_edition_year include those remake editions.";
+  "Some editions filed on this game belong to its remakes and are listed under each remake's `editions`, not here. This game's in_production includes those remake editions; its newest_edition_year does not.";
 
 /**
  * Game detail data as answers show it. Editions the API marks with a

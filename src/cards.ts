@@ -151,7 +151,7 @@ export function buildGameCard(data: Json): GameCard {
       })
     : [];
 
-  // A game's in_production and last year include its remakes' editions
+  // A game's in_production includes its remakes' editions
   // (remake_editions_note), so with a remake the flag belongs on the newest one.
   const inProduction = data.in_production === true;
   if (inProduction && remakes.length > 0) {
