@@ -64,7 +64,7 @@ export function registerLibraryTools(ctx: MemberToolContext): void {
 
   tool(
     "kineticist_get_my_membership",
-    "Read the signed-in member's Kineticist membership, live: whether they are a paid member, the tier (Friend of Kineticist, Supporter or TWIP Premium), where it comes from, the billing interval and when the paid period ends. A free member gets the link to join. Read-only.",
+    "Read the signed-in member's Kineticist membership, live: whether they are a member, the status (active, ending when renewal is off, payment_failing when a card was declined, comped for a free membership from Kineticist, ended, or free), the tier (Friend of Kineticist, Supporter or TWIP Premium), where it comes from, the billing interval, when the paid period ends and, when renewal is off, the date it ends. A free or ended member gets the link to join. Read-only.",
     {},
     async () => json(await api("/api/v1/me/membership")),
   );
