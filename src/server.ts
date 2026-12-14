@@ -19,6 +19,21 @@ import { READ, WRITE, type MemberToolContext, type ToolMeta } from "./member-too
 import { LIBRARY_TOOL_META, registerLibraryTools } from "./member-tools/library.js";
 import { LIST_TOOL_META, registerListTools } from "./member-tools/lists.js";
 import { SOCIAL_TOOL_META, registerSocialTools } from "./member-tools/social.js";
+import {
+  looksLikeSlug,
+  slugToSearchText,
+  slugYear,
+  rankByYear,
+  pickResolvedGame,
+  resolvedGameNote,
+  ARG_ALIASES,
+  applyArgAliases,
+  nameToSlug,
+  NO_CLOSE_GAME,
+  otherIdKind,
+  closestGamesText,
+} from "./game-lookup.js";
+export { slugToSearchText, slugYear, rankByYear, pickResolvedGame, resolvedGameNote, ARG_ALIASES, applyArgAliases, nameToSlug, NO_CLOSE_GAME, otherIdKind, closestGamesText } from "./game-lookup.js";
 
 export interface CreateMCPServerOptions {
   /**
@@ -150,80 +165,6 @@ export function locationPageUrl(slug: string): string {
 
 export function personPageUrl(slug: string): string {
   return `${SITE_URL}/people/${slug}`;
-}
-
-/** True when `id` is a game slug rather than a UUID, gm_ id or OPDB id, so
- *  it can be dropped into a page URL as is. */
-function looksLikeSlug(id: string): boolean {
-  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)
-    && !/^[0-9a-f]{8}-?[0-9a-f]{4}/.test(id);
-}
-
-/**
- * Search words for a game id that didn't resolve, or null when the id isn't a
- * guessed slug (a UUID, gm_ id or OPDB id). Agents often build a slug from
- * the name and year: "medieval-madness-1997" → "medieval madness",
- * "fallout" → "fallout".
- */
-export function slugToSearchText(id: string): string | null {
-  const trimmed = id.trim().toLowerCase();
-  if (!looksLikeSlug(trimmed)) return null;
-  const words = trimmed.replace(/-/g, " ").replace(/\s(?:19|20)\d\d$/, "").trim();
-  return words.length >= 2 && /[a-z]/.test(words) ? words : null;
-}
-
-/** The year an agent tacked onto a guessed slug ("medieval-madness-1997" →
- *  1997), or null. Used to rank the suggestions, not to search. */
-export function slugYear(id: string): number | null {
-  const m = /-((?:19|20)\d\d)$/.exec(id.trim().toLowerCase());
-  return m ? Number(m[1]) : null;
-}
-
-/** Games from the year the agent asked for go first; otherwise search order. */
-export function rankByYear<T extends { year?: number | null }>(matches: T[], year: number | null): T[] {
-  if (year == null) return matches;
-  return [...matches.filter((g) => g.year === year), ...matches.filter((g) => g.year !== year)];
-}
-
-const normalizeName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-
-/**
- * The one game a missed id clearly meant, or null. A guess resolves only when
- * exactly one search hit has the guessed name ("venom" → Venom), and, when the
- * guess carried a year, that game is from that year (or has none recorded).
- * Two games with the name and no year to tell them apart stay a miss, and the
- * agent gets the closest games to choose from instead.
- */
-export function pickResolvedGame<T extends { slug: string; name?: string; year?: number | null }>(
-  matches: T[],
-  searchText: string,
-  year: number | null,
-): T | null {
-  const wanted = normalizeName(searchText);
-  const named = matches.filter((g) => typeof g.name === "string" && normalizeName(g.name) === wanted);
-  if (year != null) {
-    const fromYear = named.filter((g) => g.year === year);
-    if (fromYear.length === 1) return fromYear[0];
-    if (fromYear.length > 1) return null;
-    return named.length === 1 && named[0].year == null ? named[0] : null;
-  }
-  return named.length === 1 ? named[0] : null;
-}
-
-/** The line a resolved guess carries, so the agent uses the real slug next time. */
-export function resolvedGameNote(asked: string, slug: string): string {
-  return `No game has the id "${asked}"; this is ${slug}, the only game by that name. Use ${slug} as the id next time.`;
-}
-
-/** One line naming the closest games, for a game-id miss. */
-export function closestGamesText(matches: { slug: string; name?: string; year?: number | null; manufacturer?: string | null }[]): string {
-  const list = matches
-    .map((g) => {
-      const about = [g.name, g.manufacturer, g.year].filter((v) => v != null && v !== "").join(", ");
-      return about ? `${g.slug} (${about})` : g.slug;
-    })
-    .join("; ");
-  return `Closest games: ${list}. Call again with one of these slugs as id.`;
 }
 
 /** What a reader sees about downloading, shared by list_game_files. Site
@@ -634,9 +575,14 @@ export function createKineticistMCPServer(
       return { value: await read(id), resolved: null };
     } catch (err) {
       if (!(err instanceof NotFoundError)) throw err;
-      const candidates = await gameCandidates(id);
-      const q = slugToSearchText(id);
-      const pick = q ? pickResolvedGame(candidates, q, slugYear(id)) : null;
+      const wrongKind = otherIdKind(id);
+      if (wrongKind) throw new NotFoundError(`${err.message} ${wrongKind}`, err.apiError);
+      // A name sent as the id ("Medieval Madness") is matched like a guessed
+      // slug, so it resolves only when exactly one game has that name.
+      const guess = nameToSlug(id);
+      const candidates = await gameCandidates(guess, id);
+      const q = slugToSearchText(guess);
+      const pick = q ? pickResolvedGame(candidates, q, slugYear(guess)) : null;
       if (pick) {
         try {
           return { value: await read(pick.slug), resolved: pick.slug };
@@ -646,13 +592,14 @@ export function createKineticistMCPServer(
         }
       }
       const matches = candidates.slice(0, 3);
-      if (matches.length === 0) throw err;
+      // Nothing close (a bare number, a word no game has): still say what to do next.
+      if (matches.length === 0) throw new NotFoundError(`${err.message} ${NO_CLOSE_GAME}`, err.apiError);
       throw new NotFoundError(`${err.message} ${closestGamesText(matches)}`, err.apiError);
     }
   }
 
-  /** Search hits for a guessed slug, the asked-for year first; [] when the id isn't a guess. */
-  async function gameCandidates(id: string) {
+  /** Search hits for a guessed slug, the asked-for year first, leaving out the id already read; [] when the id isn't a guess. */
+  async function gameCandidates(id: string, read: string = id) {
     const q = slugToSearchText(id);
     if (!q) return [];
     let body: { data?: { slug?: unknown; name?: unknown; first_manufacture_year?: unknown; manufacturer?: { name?: unknown } | null }[] };
@@ -664,7 +611,7 @@ export function createKineticistMCPServer(
       return [];
     }
     const matches = (Array.isArray(body?.data) ? body.data : [])
-      .filter((g): g is typeof g & { slug: string } => typeof g.slug === "string" && g.slug !== id)
+      .filter((g): g is typeof g & { slug: string } => typeof g.slug === "string" && g.slug !== read)
       .map((g) => ({
         slug: g.slug,
         name: typeof g.name === "string" ? g.name : undefined,
@@ -738,12 +685,19 @@ export function createKineticistMCPServer(
         throw err;
       }
     }) as ToolCallback<z.ZodObject<Shape>>;
+    // Aliases map before the schema checks; z.preprocess publishes the same
+    // JSON Schema as the plain object, so what agents see doesn't change.
+    const aliases = ARG_ALIASES[name];
+    const known = Object.keys(inputSchema);
+    const schema = aliases
+      ? (z.preprocess((raw) => applyArgAliases(raw, aliases, known), z.object(inputSchema)) as unknown as z.ZodObject<Shape>)
+      : z.object(inputSchema);
     return server.registerTool(
       name,
       {
         title,
         description,
-        inputSchema: z.object(inputSchema),
+        inputSchema: schema,
         ...(outputSchema ? { outputSchema } : {}),
         annotations: { title, ...hints },
         ...(_meta ? { _meta } : {}),
