@@ -22,8 +22,9 @@ export const WRITE: Omit<ToolAnnotations, "title"> = {
 };
 // The two hints OpenAI's plugin review checks against what a tool does:
 // destructiveHint for any write that deletes, overwrites what the member set
-// before, or can't be taken back; openWorldHint for a write that publishes
-// something other people see on kineticist.com.
+// before, or can't be taken back; openWorldHint for a write that other people
+// see or act on: posts, lists, reviews, the public profile, likes, reactions,
+// ratings that feed public totals, and reports sent to the editors.
 export const OVERWRITES = { destructiveHint: true } as const;
 export const PUBLISHES = { openWorldHint: true } as const;
 

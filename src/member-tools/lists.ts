@@ -14,7 +14,7 @@ export const LIST_TOOL_META: Record<string, ToolMeta> = {
   kineticist_add_to_list: { title: "Add to a list", ...WRITE, ...PUBLISHES, idempotentHint: true },
   kineticist_remove_from_list: { title: "Remove from a list", ...WRITE, destructiveHint: true, idempotentHint: true },
   kineticist_edit_list_item: { title: "Edit a list item", ...WRITE, ...OVERWRITES, ...PUBLISHES, idempotentHint: true },
-  kineticist_toggle_list_like: { title: "Like or unlike a list", ...WRITE },
+  kineticist_toggle_list_like: { title: "Like or unlike a list", ...WRITE, ...PUBLISHES },
 };
 
 const LIST_ID = z.string().uuid().describe("The list's id (from kineticist_get_my_lists).");
