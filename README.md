@@ -17,13 +17,13 @@ Setup for ChatGPT, Cursor and Codex: <https://www.kineticist.com/mcp>.
 
 **Want to log plays, edit your lists or comment from Claude or ChatGPT?** Use
 the same hosted server and sign in with your Kineticist account when your app
-asks. Signed in, it has 50 tools: the 10 lookups, the 13 library tools below,
+asks. Signed in, it has 51 tools: the 11 lookups, the 13 library tools below,
 and 27 more for your lists, comments, photos, profile settings, membership and
 downloads. Deleting a comment, list, list item or your own photo needs you
 signed in this way, not an API key.
 
 This package runs locally and needs a Kineticist API key instead. It has the
-23 tools listed below.
+24 tools listed below.
 
 ## Install
 
@@ -61,7 +61,7 @@ Create an API key at <https://www.kineticist.com/settings>.
 
 ## Tools
 
-The server exposes 23 tools: 10 for reading Kineticist and 13 for acting on
+The server exposes 24 tools: 11 for reading Kineticist and 13 for acting on
 the key owner's own library. All of them call Kineticist's REST API with your
 key.
 
@@ -76,9 +76,10 @@ key.
 | `get_random_game` | Random game for discovery |
 | `get_pinball_stats` | Database statistics |
 | `where_to_play` | Venues near a postal code or city, optionally only those with a given game |
-| `search` | Search games, news, places to play, people, manufacturers, mods, Hype Index entries and creators |
-| `get` | Read any Kineticist page by its link; news as headline, summary and link |
+| `search` | Search games, news, places to play, people, manufacturers, mods, Hype Index entries, creators and pinball events |
+| `get` | Read any Kineticist page by its link, including event and series pages; news as headline, summary and link |
 | `whats_new` | Latest news, new videos and podcasts from creators, and Hype Index moves |
+| `find_pinball_events` | Pinball shows, expos and circuit tournaments on the events calendar, by place, dates, kind and circuit, each with its page link |
 
 Read tools return each game's and person's page on www.kineticist.com, so
 answers can link back. Files download from the game page with a free
@@ -108,13 +109,14 @@ data belonging to the API key owner.
 
 ## Prompts
 
-Three starting points, shown as slash commands in clients that support MCP prompts:
+Four starting points, shown as slash commands in clients that support MCP prompts:
 
 | Prompt | Argument | What it asks |
 |---|---|---|
 | `plan_pinball_trip` | `place` (city or postal code) | The best pinball locations there and what's worth playing |
 | `compare_editions` | `game` (a game name) | Each edition's list price, what it adds, and whether it's still made |
 | `this_week_in_pinball` | none | The week's news, creator videos and podcasts, and Hype Index moves |
+| `plan_event_trip` | `place` (city, postal code, state or country), `dates` (optional) | The pinball shows and tournaments there, when and where each runs, and which circuit it is on |
 
 ## Example conversations
 
@@ -123,6 +125,7 @@ Once the server is configured, your agent can answer things like:
 - *"What Stern games are currently in production?"*
 - *"Who designed Medieval Madness?"*
 - *"Give me a random pinball machine I've never heard of."*
+- *"What pinball shows and tournaments are near Chicago in April?"*
 - *"Log that I played Godzilla at Pin Museum last night and give it an 87."*
 - *"What's my state on The Addams Family?"*
 - *"Undo my last play of Stranger Things."*

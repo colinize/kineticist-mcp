@@ -18,5 +18,7 @@ serveStdio(() =>
   createKineticistMCPServer({
     apiKey,
     apiBaseUrl,
+    // Calls GET /api/v1/events, so it needs a Kineticist deployment with events on.
+    events: true,
   }),
 );

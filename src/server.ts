@@ -90,7 +90,7 @@ export interface CreateMCPServerOptions {
   /**
    * Events (the HTTP route sets it while MCP_EVENTS_ENABLED is on). Registers
    * `find_pinball_events` for every caller, keyed or not, and the
-   * `plan_event_trip` prompt. Omitted, neither exists. The stdio bin omits it.
+   * `plan_event_trip` prompt. Omitted, neither exists. The stdio bin sets it.
    */
   events?: boolean;
 }
@@ -665,7 +665,7 @@ export function createKineticistMCPServer(
     {
       name: "kineticist",
       title: "Kineticist",
-      version: "1.7.0",
+      version: "1.8.0",
       description: "Pinball machines, places to play, designers, news and the Hype Index from Kineticist.",
       websiteUrl: SITE_URL,
     },
