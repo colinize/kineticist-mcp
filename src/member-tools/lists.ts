@@ -4,16 +4,16 @@
 // website's list forms (src/lib/api/list-core.ts).
 
 import { z } from "zod";
-import { json, READ, WRITE, type MemberToolContext, type ToolMeta } from "./context.js";
+import { json, OVERWRITES, PUBLISHES, READ, WRITE, type MemberToolContext, type ToolMeta } from "./context.js";
 
 export const LIST_TOOL_META: Record<string, ToolMeta> = {
   kineticist_get_my_lists: { title: "Get your lists", ...READ },
-  kineticist_create_list: { title: "Create a list", ...WRITE },
-  kineticist_update_list: { title: "Edit a list", ...WRITE, idempotentHint: true },
+  kineticist_create_list: { title: "Create a list", ...WRITE, ...PUBLISHES },
+  kineticist_update_list: { title: "Edit a list", ...WRITE, ...OVERWRITES, ...PUBLISHES, idempotentHint: true },
   kineticist_delete_list: { title: "Delete a list", ...WRITE, destructiveHint: true, idempotentHint: true },
-  kineticist_add_to_list: { title: "Add to a list", ...WRITE, idempotentHint: true },
+  kineticist_add_to_list: { title: "Add to a list", ...WRITE, ...PUBLISHES, idempotentHint: true },
   kineticist_remove_from_list: { title: "Remove from a list", ...WRITE, destructiveHint: true, idempotentHint: true },
-  kineticist_edit_list_item: { title: "Edit a list item", ...WRITE, idempotentHint: true },
+  kineticist_edit_list_item: { title: "Edit a list item", ...WRITE, ...OVERWRITES, ...PUBLISHES, idempotentHint: true },
   kineticist_toggle_list_like: { title: "Like or unlike a list", ...WRITE },
 };
 

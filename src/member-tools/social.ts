@@ -5,22 +5,23 @@
 // which runs the same code the website's actions run, as the signed-in member.
 
 import { z } from "zod";
-import { json, READ, WRITE, type MemberToolContext, type ToolMeta } from "./context.js";
+import { json, OVERWRITES, PUBLISHES, READ, WRITE, type MemberToolContext, type ToolMeta } from "./context.js";
 
 export const SOCIAL_TOOL_META: Record<string, ToolMeta> = {
-  kineticist_post_comment: { title: "Post a comment", ...WRITE },
-  kineticist_edit_comment: { title: "Edit your comment", ...WRITE, idempotentHint: true },
+  kineticist_post_comment: { title: "Post a comment", ...WRITE, ...PUBLISHES },
+  kineticist_edit_comment: { title: "Edit your comment", ...WRITE, ...OVERWRITES, ...PUBLISHES, idempotentHint: true },
   kineticist_delete_comment: { title: "Delete your comment", ...WRITE, destructiveHint: true, idempotentHint: true },
   kineticist_react_to_comment: { title: "React to a comment", ...WRITE },
   kineticist_get_page_comments: { title: "Get the comments on a page", ...READ },
   kineticist_report_comment: { title: "Report a comment", ...WRITE },
   kineticist_set_creator_item_like: { title: "Like or unlike a creator episode or video", ...WRITE, idempotentHint: true },
-  kineticist_rate_hype_theme: { title: "Rate a Hype Index theme", ...WRITE },
+  // A member rates a theme once and can't change it.
+  kineticist_rate_hype_theme: { title: "Rate a Hype Index theme", ...WRITE, ...OVERWRITES },
   kineticist_toggle_favorite_place_or_theme: { title: "Favorite a pinball location or Hype Index theme", ...WRITE },
   // Not read-only: each link counts a download and spends the member's 20-an-hour allowance.
   kineticist_get_file_download_link: { title: "Get a file download link", ...WRITE },
   kineticist_get_my_settings: { title: "Get your profile settings", ...READ },
-  kineticist_update_profile_settings: { title: "Change your profile settings", ...WRITE, idempotentHint: true },
+  kineticist_update_profile_settings: { title: "Change your profile settings", ...WRITE, ...OVERWRITES, idempotentHint: true },
   kineticist_delete_my_photo: { title: "Delete your photo", ...WRITE, destructiveHint: true, idempotentHint: true },
   kineticist_get_page_photos: { title: "Get the photos on a page", ...READ },
   kineticist_report_photo: { title: "Report a photo", ...WRITE },

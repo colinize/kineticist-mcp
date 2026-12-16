@@ -20,6 +20,12 @@ export const WRITE: Omit<ToolAnnotations, "title"> = {
   idempotentHint: false,
   openWorldHint: false,
 };
+// The two hints OpenAI's plugin review checks against what a tool does:
+// destructiveHint for any write that deletes, overwrites what the member set
+// before, or can't be taken back; openWorldHint for a write that publishes
+// something other people see on kineticist.com.
+export const OVERWRITES = { destructiveHint: true } as const;
+export const PUBLISHES = { openWorldHint: true } as const;
 
 export interface MemberToolContext {
   /** Register a tool; its name must have a TOOL_META entry (each module exports its own). */

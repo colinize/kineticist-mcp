@@ -15,7 +15,7 @@ import {
   buildVenueCard,
   withoutImages,
 } from "./cards.js";
-import { READ, WRITE, type MemberToolContext, type ToolMeta } from "./member-tools/context.js";
+import { OVERWRITES, PUBLISHES, READ, WRITE, type MemberToolContext, type ToolMeta } from "./member-tools/context.js";
 import { FIND_EVENTS_OUTPUT_SCHEMA, registerEventTools } from "./event-tools.js";
 import { LIBRARY_TOOL_META, registerLibraryTools } from "./member-tools/library.js";
 import { LIST_TOOL_META, registerListTools } from "./member-tools/lists.js";
@@ -358,8 +358,8 @@ export const EVENT_PROMPTS: typeof PROMPTS = [
 /**
  * Display title + MCP tool annotations for every tool. Clients use these to
  * group tools (Claude files read-only tools apart from ones that change
- * data) and to decide when to ask before a call. destructiveHint is true only
- * where a call removes the user's data; toggles and upserts are reversible.
+ * data) and to decide when to ask before a call. Which writes are destructive
+ * or open-world: OVERWRITES and PUBLISHES in member-tools/context.ts.
  */
 export const TOOL_META: Record<string, ToolMeta> = {
   search_pinball_games: { title: "Search pinball games", ...READ },
@@ -375,14 +375,14 @@ export const TOOL_META: Record<string, ToolMeta> = {
   kineticist_log_play: { title: "Log a play", ...WRITE },
   kineticist_toggle_ownership: { title: "Mark a game owned or not owned", ...WRITE },
   kineticist_toggle_want: { title: "Toggle want to play or own", ...WRITE },
-  kineticist_set_fun_score: { title: "Set your fun score", ...WRITE, idempotentHint: true },
+  kineticist_set_fun_score: { title: "Set your fun score", ...WRITE, ...OVERWRITES, idempotentHint: true },
   kineticist_undo_last_play: { title: "Undo your last play", ...WRITE, destructiveHint: true },
   kineticist_toggle_favorite: { title: "Favorite a game or follow a creator", ...WRITE },
   kineticist_delete_fun_score: { title: "Delete your fun score", ...WRITE, destructiveHint: true, idempotentHint: true },
-  kineticist_update_play_log: { title: "Edit a play", ...WRITE, idempotentHint: true },
+  kineticist_update_play_log: { title: "Edit a play", ...WRITE, ...OVERWRITES, idempotentHint: true },
   kineticist_delete_play_log: { title: "Delete a play", ...WRITE, destructiveHint: true, idempotentHint: true },
-  kineticist_update_ownership_details: { title: "Edit ownership details", ...WRITE, idempotentHint: true },
-  kineticist_submit_review: { title: "Save your review", ...WRITE, idempotentHint: true },
+  kineticist_update_ownership_details: { title: "Edit ownership details", ...WRITE, ...OVERWRITES, idempotentHint: true },
+  kineticist_submit_review: { title: "Save your review", ...WRITE, ...OVERWRITES, ...PUBLISHES, idempotentHint: true },
   kineticist_delete_review: { title: "Delete your review", ...WRITE, destructiveHint: true, idempotentHint: true },
   kineticist_get_my_state: { title: "Get your status for a game", ...READ },
   ...LIBRARY_TOOL_META,
