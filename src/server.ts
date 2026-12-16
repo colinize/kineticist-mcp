@@ -16,6 +16,7 @@ import {
   withoutImages,
 } from "./cards.js";
 import { READ, WRITE, type MemberToolContext, type ToolMeta } from "./member-tools/context.js";
+import { FIND_EVENTS_OUTPUT_SCHEMA, registerEventTools } from "./event-tools.js";
 import { LIBRARY_TOOL_META, registerLibraryTools } from "./member-tools/library.js";
 import { LIST_TOOL_META, registerListTools } from "./member-tools/lists.js";
 import { SOCIAL_TOOL_META, registerSocialTools } from "./member-tools/social.js";
@@ -86,6 +87,12 @@ export interface CreateMCPServerOptions {
    * exist: nothing lists it and nothing can call it. The stdio bin omits it.
    */
   marketData?: boolean;
+  /**
+   * Events (the HTTP route sets it while MCP_EVENTS_ENABLED is on). Registers
+   * `find_pinball_events` for every caller, keyed or not, and the
+   * `plan_event_trip` prompt. Omitted, neither exists. The stdio bin omits it.
+   */
+  events?: boolean;
 }
 
 export interface BestGameImage {
@@ -263,6 +270,7 @@ export const OUTPUT_SCHEMAS = {
 
 /** Output schemas for OPTIONAL_TOOL_META tools; same rules as OUTPUT_SCHEMAS. */
 export const OPTIONAL_OUTPUT_SCHEMAS = {
+  find_pinball_events: FIND_EVENTS_OUTPUT_SCHEMA,
   get_market_data: loose({
     as_of: str.describe("When the numbers were last updated"),
     stale: z.boolean().nullish(),
@@ -303,8 +311,8 @@ export const PROMPTS: {
   name: string;
   title: string;
   description: string;
-  args?: Record<string, z.ZodString>;
-  message: (args: Record<string, string>) => string;
+  args?: Record<string, z.ZodString | z.ZodOptional<z.ZodString>>;
+  message: (args: Record<string, string | undefined>) => string;
 }[] = [
   {
     name: "plan_pinball_trip",
@@ -328,6 +336,21 @@ export const PROMPTS: {
     description: "The week's pinball news, new videos and podcasts from creators, and Hype Index moves.",
     message: () =>
       "What's new in pinball this week? Use Kineticist's latest news, creator videos and podcasts, and Hype Index moves, and link each story.",
+  },
+];
+
+/** Prompts that exist only with the factory's `events` option. */
+export const EVENT_PROMPTS: typeof PROMPTS = [
+  {
+    name: "plan_event_trip",
+    title: "Plan a trip to a pinball event",
+    description: "Pinball shows and tournaments near a place, and when they run.",
+    args: {
+      place: z.string().min(1).max(80).describe("A city, postal code, state or country"),
+      dates: z.string().max(80).optional().describe("When, like \"next spring\" or \"June 2027\""),
+    },
+    message: ({ place, dates }) =>
+      `I'd like to go to a pinball show or tournament near ${place}${dates ? `, ${dates}` : ""}. Using Kineticist, find the events: when and where each one runs, which circuit it's part of, and how far it is. Link each event's Kineticist page.`,
   },
 ];
 
@@ -379,6 +402,7 @@ export const ACCOUNT_TOOL_NAMES: readonly string[] = Object.keys(TOOL_META).filt
  */
 export const OPTIONAL_TOOL_META: Record<string, ToolMeta> = {
   get_market_data: { title: "Get market data", ...READ },
+  find_pinball_events: { title: "Find pinball events", ...READ },
 };
 
 type Json = Record<string, unknown>;
@@ -481,7 +505,7 @@ function dropEmptyFields(list: unknown): void {
  * tools. Without it ChatGPT answered pinball questions from web search and
  * used the connector only when told to (2026-10-16).
  */
-export function serverInstructions(keyed: boolean): string {
+export function serverInstructions(keyed: boolean, events = false): string {
   const lines = [
     "Kineticist (kineticist.com) is a pinball publication and database. These tools cover pinball machines and their editions, list prices (MSRP) and production status; design credits; places to play near a postal code or city, and which venues have a given machine; manufacturers, designers and other people; recent pinball news and creator videos; and Kineticist's Hype Index of pinball themes.",
     "Which tool: where_to_play for places to play; whats_new for recent pinball news, new videos and podcasts from pinball creators, and Hype Index moves; search_pinball_games and get_game_details for machines, their editions, prices and production status; get_game_credits for who designed a game; list_game_files for manuals and schematics; search for anything else on the site, then get to read a result's page.",
@@ -489,6 +513,9 @@ export function serverInstructions(keyed: boolean): string {
     "A creator video or news tag can name a homebrew, another manufacturer's game or an unreleased one, so a game named there may not have its own entry in the database.",
     "A game named with slashes, like \"Family Guy / Shrek\", is one playfield sold under several themes, grouped on purpose.",
   ];
+  if (events) {
+    lines.push("find_pinball_events finds pinball shows and circuit tournaments by place, dates, kind and circuit. Leagues and other local tournaments aren't on Kineticist's calendar.");
+  }
   if (keyed) lines.push("Tools starting with kineticist_ act on the API key owner's own Kineticist library (plays, ownership, wishlist, fun scores, reviews).");
   return lines.join("\n\n");
 }
@@ -518,8 +545,9 @@ const NOTE_WRITE_TIER ="Acts on the API key owner's own library. Available on ev
 export function createKineticistMCPServer(
   options: CreateMCPServerOptions,
 ): McpServer {
-  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch, signIn, marketData } = options;
+  const { apiKey, apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl, bestGameImage, cards, onOutputMismatch, signIn, marketData, events } = options;
   const anonymous = new Set<string>(ANONYMOUS_TOOL_NAMES);
+  if (events) anonymous.add("find_pinball_events");
   // Sign-in off keeps today's wording exactly (KTD11).
   const writeNote = signIn ? NOTE_WRITE_MEMBER : NOTE_WRITE_TIER;
 
@@ -641,7 +669,7 @@ export function createKineticistMCPServer(
       description: "Pinball machines, places to play, designers, news and the Hype Index from Kineticist.",
       websiteUrl: SITE_URL,
     },
-    { instructions: serverInstructions(apiKey !== null), cacheHints: CACHE_HINTS },
+    { instructions: serverInstructions(apiKey !== null, events), cacheHints: CACHE_HINTS },
   );
 
   // Every tool goes through here so none ships without a title and
@@ -728,8 +756,8 @@ export function createKineticistMCPServer(
   // Starting points that show up as slash commands in Claude. Each is one
   // user message that names the Kineticist tools' job; the assistant picks the
   // tools. Copy reviewed with colin-editor and cw-ai-check (2026-11-26).
-  for (const p of PROMPTS) {
-    const reply = (args: Record<string, string>) => ({
+  for (const p of events ? [...PROMPTS, ...EVENT_PROMPTS] : PROMPTS) {
+    const reply = (args: Record<string, string | undefined>) => ({
       messages: [{ role: "user" as const, content: { type: "text" as const, text: p.message(args) } }],
     });
     if (p.args) server.registerPrompt(p.name, { title: p.title, description: p.description, argsSchema: z.object(p.args) }, (args) => reply(args));
@@ -1019,10 +1047,10 @@ export function createKineticistMCPServer(
 
   tool(
     "search",
-    "Look up anything pinball on Kineticist: \"who is Steve Ritchie?\", \"tell me about Spooky Pinball\", \"Kineticist articles about Pinburgh\". Searches everything on Kineticist: games, news articles, places to play, manufacturers, people, mods, Hype Index entries and creators. Returns up to 10 matches, best first, each with its type, title, a short subtitle and `url` (its page on kineticist.com). Pass `type` to look in one kind only. For game details use get_game_details; for any other result, pass its url to `get`.",
+    "Look up anything pinball on Kineticist: \"who is Steve Ritchie?\", \"tell me about Spooky Pinball\", \"Kineticist articles about Pinburgh\". Searches everything on Kineticist: games, news articles, places to play, manufacturers, people, mods, Hype Index entries, creators and pinball events. Returns up to 10 matches, best first, each with its type, title, a short subtitle and `url` (its page on kineticist.com). Pass `type` to look in one kind only. For game details use get_game_details; for any other result, pass its url to `get`.",
     {
       query: z.string().min(2).max(120).describe("What to look for, e.g. \"Steve Ritchie\", \"Stern\", \"Pinburgh\""),
-      type: z.enum(["game", "article", "location", "manufacturer", "person", "mod", "hype", "promoter"]).optional().describe("Only this kind of result"),
+      type: z.enum(["game", "article", "location", "manufacturer", "person", "mod", "hype", "promoter", "event"]).optional().describe("Only this kind of result"),
     },
     async (args) => {
       // A query that trims below 2 characters was always an empty answer, not
@@ -1044,7 +1072,7 @@ export function createKineticistMCPServer(
 
   tool(
     "get",
-    "Read what Kineticist says about something: \"what does Kineticist say about Logan Arcade?\", or any www.kineticist.com link. Reads a Kineticist page by its link, as markdown: a game, Hype Index entry, place to play, manufacturer, person, mod or creator. News articles come back as headline, date, summary and link only; the full article is at the link. Use the `url` from search or another tool.",
+    "Read what Kineticist says about something: \"what does Kineticist say about Logan Arcade?\", or any www.kineticist.com link. Reads a Kineticist page by its link, as markdown: a game, Hype Index entry, place to play, manufacturer, person, mod, creator or pinball event. News articles come back as headline, date, summary and link only; the full article is at the link. Use the `url` from search or another tool.",
     {
       url: z.string().min(1).max(300).describe("A www.kineticist.com page link, e.g. https://www.kineticist.com/people/steve-ritchie"),
     },
@@ -1088,6 +1116,11 @@ export function createKineticistMCPServer(
     },
     cardMeta,
   );
+
+  // --- find_pinball_events (event-tools.ts) ---
+  // Dark: only while the HTTP route's events option is on. A catalog read, so
+  // anonymous callers get it too.
+  if (events) registerEventTools({ tool, api, query });
 
   // Anonymous callers get the catalog reads above and nothing else, unless
   // member sign-in is on: then they see the account tools too, which answer
