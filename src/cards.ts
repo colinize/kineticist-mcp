@@ -680,3 +680,122 @@ export function buildManufacturerCard(data: Json): ManufacturerCard | null {
     games_count: Math.max(num(data.games_count) ?? 0, games.length),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Pinball events (find_pinball_events)
+// ---------------------------------------------------------------------------
+
+/** One circuit on an event row: its logo when the site has one, else its name as a text mark. */
+export interface CircuitMark {
+  label: string;
+  logo: { src: string; width: number; height: number; tile: "none" | "dark" | "light" | "blue" } | null;
+}
+
+/**
+ * What the host app gives the events card: each event's circuit marks, worked
+ * out by the site's own rules (src/lib/event-circuits.ts), so a championship
+ * shows its own badge. Without it every circuit is a text mark.
+ */
+export interface EventsCardOptions {
+  marks?: (event: { name: string; country: string | null; circuits: string[] }) => CircuitMark[];
+}
+
+export interface EventsCardRow {
+  /** The name without a trailing year that repeats the dates. */
+  name: string;
+  kind: string | null;
+  start: string;
+  end: string;
+  venue: string | null;
+  /** "Stone Park, IL", "Sherwood Park, AB, Canada". */
+  place: string | null;
+  marks: CircuitMark[];
+  miles: number | null;
+  url: string | null;
+}
+
+export interface EventsCard {
+  kind: "events";
+  title: string;
+  /** Dated events matching, across every page; may be more than `events`. */
+  total: number;
+  /** What the events are called in the subtitle: "shows", "tournaments" or "shows and tournaments". */
+  noun: string;
+  /** True when `events` holds every match, so the card can say the span they cover. */
+  complete: boolean;
+  events: EventsCardRow[];
+  tba: { name: string; expected: string | null; place: string | null; url: string | null }[];
+}
+
+const CIRCUIT_TITLE: Record<string, string> = {
+  "stern-pro-circuit": "Stern Pro Circuit",
+  "pinburgh-tour": "Pinburgh Tour",
+  "ifpa-certified": "IFPA Certified",
+  "ifpa-championship": "IFPA championship",
+};
+
+const US = new Set(["us", "usa", "united states"]);
+const COUNTRY_NAME: Record<string, string> = { gb: "UK", uk: "UK", ca: "Canada", au: "Australia", de: "Germany", se: "Sweden", nl: "Netherlands", fr: "France" };
+
+export function eventPlace(city: unknown, region: unknown, country: unknown): string | null {
+  const c = str(country)?.trim() ?? null;
+  const shown = c && !US.has(c.toLowerCase()) ? (COUNTRY_NAME[c.toLowerCase()] ?? c) : null;
+  const parts = [str(city), str(region), shown].filter(Boolean);
+  return parts.length ? parts.join(", ") : null;
+}
+
+/** "Pinball Expo 2027" starting in 2027 → "Pinball Expo". */
+export function dropEditionYear(name: string, start: string | null): string {
+  const year = start?.slice(0, 4);
+  return year ? name.replace(new RegExp(`\\s+${year}$`), "") : name;
+}
+
+/** null when there's nothing to draw: no dated events and no series waiting on dates. */
+export function buildEventsCard(
+  data: Json,
+  args: { place?: string; kind?: string; circuit?: string },
+  options: EventsCardOptions = {},
+): EventsCard | null {
+  const list = (v: unknown) => (Array.isArray(v) ? (v as Json[]) : []);
+  const events = list(data.events).filter((e) => str(e.start_date));
+  const tba = list(data.dates_tba);
+  if (events.length === 0 && tba.length === 0) return null;
+
+  const what =
+    args.kind === "show" ? "Pinball shows" : args.kind === "tournament" ? "Pinball tournaments" : args.circuit && CIRCUIT_TITLE[args.circuit] ? `${CIRCUIT_TITLE[args.circuit]} events` : "Pinball events";
+  const near = events.some((e) => num(e.distance_miles) !== null);
+  const place = str(args.place)?.trim();
+  const title = place ? `${what} ${near ? "near" : "in"} ${place}` : what;
+  const total = Math.max(num(data.total) ?? 0, events.length);
+
+  return {
+    kind: "events",
+    title,
+    total,
+    noun: args.kind === "show" ? "shows" : args.kind === "tournament" ? "tournaments" : "shows and tournaments",
+    complete: total === events.length,
+    events: events.map((e) => {
+      const start = str(e.start_date) as string;
+      const name = str(e.name) ?? "";
+      const circuits = strings(e.circuits);
+      const country = str(e.country);
+      return {
+        name: dropEditionYear(name, start),
+        kind: str(e.kind),
+        start,
+        end: str(e.end_date) ?? start,
+        venue: str(e.venue),
+        place: eventPlace(e.city, e.region, country),
+        marks: options.marks ? options.marks({ name, country, circuits }) : circuits.map((label) => ({ label, logo: null })),
+        miles: num(e.distance_miles),
+        url: str((e.links as Json | undefined)?.page),
+      };
+    }),
+    tba: tba.map((t) => ({
+      name: str(t.name) ?? "",
+      expected: str(t.expected),
+      place: eventPlace(t.city, t.region, t.country),
+      url: str((t.links as Json | undefined)?.page),
+    })),
+  };
+}

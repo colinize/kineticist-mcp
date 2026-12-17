@@ -1,7 +1,10 @@
 // The events finder (find_pinball_events), registered by createKineticistMCPServer
 // only with its `events` option. Its title and hints are in server.ts
-// OPTIONAL_TOOL_META, its output schema in OPTIONAL_OUTPUT_SCHEMAS.
+// OPTIONAL_TOOL_META, its output schema in OPTIONAL_OUTPUT_SCHEMAS. With
+// `card` (the hosted server's `cards.events`) answers also carry the events
+// card's data and point at the card page.
 import { z } from "zod";
+import { buildEventsCard, type EventsCardOptions } from "./cards.js";
 import type { MemberToolContext } from "./member-tools/context.js";
 
 type Json = Record<string, unknown>;
@@ -42,7 +45,14 @@ export const FIND_EVENTS_OUTPUT_SCHEMA = loose({
 export const FIND_EVENTS_DESCRIPTION =
   "Pinball shows, expos and circuit tournaments: \"pinball shows in Illinois next spring\", \"Stern Pro Circuit stops near Denver\", \"what pinball events are near 60601 in June?\". Finds events on Kineticist's calendar by place, dates, kind and circuit. `place` is a state, province or country (\"Illinois\", \"Ontario\", \"Sweden\") or a city or postal code to search around, 150 miles unless `radius_miles` says otherwise. Dates default to the next 12 months, and an event matches when any of its days fall in the window. Returns dated events soonest first with dates, venue, city, circuits, distance in miles when searching around a place, and `links.page`, the event's page on kineticist.com (link it, or pass it to `get` for the full page). It returns `limit` events at a time; when `total` is higher, call again with `offset` for the next page. `dates_tba` lists series that match but have no dates yet. The calendar lists shows and expos, and tournaments on the Stern Pro Circuit, the Pinburgh Tour, IFPA-certified events and IFPA championships. Leagues and other local tournaments aren't on it, so an event missing here may still be happening. When nothing matches, `note` says what was searched.";
 
-export function registerEventTools({ tool, api, query }: Pick<MemberToolContext, "tool" | "api" | "query">): void {
+/** server.ts's card helpers, passed in when the events card is on. */
+export interface EventCardHooks {
+  options: EventsCardOptions;
+  withCard: (answer: unknown, card: () => unknown, structured?: boolean) => unknown;
+  meta: Record<string, unknown> | undefined;
+}
+
+export function registerEventTools({ tool, api, query, card }: Pick<MemberToolContext, "tool" | "api" | "query"> & { card?: EventCardHooks }): void {
   tool(
     "find_pinball_events",
     FIND_EVENTS_DESCRIPTION,
@@ -71,7 +81,9 @@ export function registerEventTools({ tool, api, query }: Pick<MemberToolContext,
         dates_tba: body.dates_tba ?? [],
         ...(body.note ? { note: body.note } : {}),
       };
+      if (card) return card.withCard(answer, () => buildEventsCard(answer, args, card.options), true) as { content: { type: "text"; text: string }[] };
       return { content: [{ type: "text" as const, text: JSON.stringify(answer, null, 2) }], structuredContent: answer };
     },
+    card?.meta,
   );
 }

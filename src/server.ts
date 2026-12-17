@@ -61,10 +61,10 @@ export interface CreateMCPServerOptions {
    * Optional cards (MCP Apps). The HTTP transport passes the card page's
    * HTML; the server then serves it as a ui:// resource, the read tools that
    * have a card point at it, and their results carry the card's data in
-   * `structuredContent.card` (src/cards.ts). The written answer is unchanged.
+   * `structuredContent.card` (src/cards.ts); `events` adds the events card. The written answer is unchanged.
    * The stdio bin omits it.
    */
-  cards?: { html: string; csp?: { resourceDomains?: string[]; connectDomains?: string[] } };
+  cards?: { html: string; csp?: { resourceDomains?: string[]; connectDomains?: string[] }; events?: import("./cards.js").EventsCardOptions };
   /**
    * Called when a tool's answer doesn't fit its declared output schema (the
    * API changed shape). The answer still goes out, moved under
@@ -1120,7 +1120,7 @@ export function createKineticistMCPServer(
   // --- find_pinball_events (event-tools.ts) ---
   // Dark: only while the HTTP route's events option is on. A catalog read, so
   // anonymous callers get it too.
-  if (events) registerEventTools({ tool, api, query });
+  if (events) registerEventTools({ tool, api, query, card: cards?.events ? { options: cards.events, withCard, meta: cardMeta } : undefined });
 
   // Anonymous callers get the catalog reads above and nothing else, unless
   // member sign-in is on: then they see the account tools too, which answer

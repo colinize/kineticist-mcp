@@ -35,6 +35,8 @@ export interface MemberToolContext {
     description: string,
     inputSchema: Shape,
     cb: ToolCallback<z.ZodObject<Shape>>,
+    /** Extra tool _meta, e.g. the card page a tool's answers draw. */
+    _meta?: Record<string, unknown>,
   ) => unknown;
   /** GET (or any method) a Kineticist API path; throws NotFoundError on 404, Error otherwise. */
   api: (path: string, init?: RequestInit) => Promise<unknown>;
