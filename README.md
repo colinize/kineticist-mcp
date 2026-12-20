@@ -3,6 +3,8 @@
 
 # @kineticist/mcp-server
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-colinize-kineticist-mcp-b528f292/badge.svg)](https://www.tensorblock.co/mcp/servers/github-colinize-kineticist-mcp-b528f292)
+
 <!-- mcprush.com-8599c0cdbeddde143955a1e8 (directory ownership token; moved here from the npm description field) -->
 
 Model Context Protocol server for the Kineticist pinball game database. Lets
