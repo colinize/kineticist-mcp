@@ -1269,7 +1269,7 @@ export function createKineticistMCPServer(
     `Update an existing play log row owned by the authenticated user. Use the playLogId that kineticist_log_play returned, or one from a prior list — these are NOT game ids. playedAt must be today or earlier. Pass any subset of fields to update; omitted fields are left untouched. ${writeNote}`,
     {
       playLogId: z.string().uuid().describe("Play log row UUID to update — not a game id."),
-      playedAt: z.string().describe("Play date, YYYY-MM-DD. Must be today or earlier."),
+      playedAt: z.string().optional().describe("Play date, YYYY-MM-DD. Must be today or earlier."),
       dateKnown: z.boolean().optional(),
       locationId: z.string().uuid().nullable().optional(),
       locationText: z.string().max(200).nullable().optional(),
